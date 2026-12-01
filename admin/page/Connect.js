@@ -15,7 +15,7 @@ const secretHelp = ( has, hint, fallback ) =>
 		  )
 		: fallback;
 
-const Connect = ( { onSaved } ) => {
+const Connect = ( { onSaved, onConnected } ) => {
 	const [ settings, setSettings ] = useState( null );
 	const [ form, setForm ] = useState( null );
 	const [ showAdvanced, setShowAdvanced ] = useState( false );
@@ -25,7 +25,7 @@ const Connect = ( { onSaved } ) => {
 	const load = ( s ) => {
 		setSettings( s );
 		setForm( {
-			store_id: s.store_id || '',
+			developer_id: s.developer_id || '',
 			public_key: s.public_key || '',
 			secret_key: '',
 			product_ids: s.product_ids || [],
@@ -56,40 +56,46 @@ const Connect = ( { onSaved } ) => {
 		};
 	};
 
-	// Save, then test: listing the store's products is the connection check.
-	const saveAndTest = async () => {
+	// One button: save, connect (list products + check the selected ones),
+	// and move on to Fetch as soon as there is something to fetch.
+	const saveAndConnect = async () => {
 		setSaving( true );
 		setNotice( null );
 		try {
 			load( await api.saveSettings( payload() ) );
 			const res = await api.test();
 			load( res.settings );
-			const names = ( res.checked || [] ).map( ( p ) => `${ p.title } (#${ p.id })` ).join( ', ' );
-			setNotice( {
-				type: 'success',
-				text:
-					'store' === res.scope
-						? sprintf(
-								/* translators: 1: number of products, 2: selected product names. */
-								__( 'Connected to your Freemius store: %1$d product(s) found. %2$s', 'storeengine-freemius-connector' ),
-								res.products.length,
-								names
-									? sprintf(
-											/* translators: %s: product names. */
-											__( 'Migrating: %s.', 'storeengine-freemius-connector' ),
-											names
-									  )
-									: __( 'Now pick the product(s) to migrate below and save again.', 'storeengine-freemius-connector' )
-						  )
-						: sprintf(
-								/* translators: %s: product names. */
-								__( 'Connected with the product API token: %s', 'storeengine-freemius-connector' ),
-								names
-						  ),
-			} );
 			onSaved?.();
+
+			if ( res.ready ) {
+				setNotice( {
+					type: 'success',
+					text: sprintf(
+						/* translators: %s: product names. */
+						__( 'Connected. Migrating %s — opening Fetch…', 'storeengine-freemius-connector' ),
+						res.checked.map( ( p ) => p.title ).join( ', ' )
+					),
+				} );
+				setTimeout( () => onConnected?.(), 900 );
+			} else {
+				setNotice( {
+					type: 'info',
+					text: sprintf(
+						/* translators: %d: number of products. */
+						__( 'Connected — %d product(s) found. Tick the product(s) to migrate, then click “Save & continue”.', 'storeengine-freemius-connector' ),
+						res.products.length
+					),
+				} );
+			}
 		} catch ( e ) {
 			setNotice( { type: 'error', text: errorMessage( e ) } );
+			// Store keys were entered: pre-fill the real developer ID and
+			// clear the store keys so the right ones go in.
+			if ( 'freemius_store_keys' === e?.code && e?.data?.developer_id ) {
+				setForm( ( f ) => ( { ...f, developer_id: String( e.data.developer_id ), public_key: '', secret_key: '' } ) );
+				// The saved secret is the store's — don't offer to keep it.
+				setSettings( ( prev ) => ( { ...prev, has_secret_key: false, secret_key_hint: '' } ) );
+			}
 		}
 		setSaving( false );
 	};
@@ -113,19 +119,24 @@ const Connect = ( { onSaved } ) => {
 	const extra = form.product_ids.filter( ( id ) => ! listed.includes( id ) );
 
 	return (
-		<div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
+		<div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-3">
 			<Card className="xl:col-span-2">
 				<SectionHeader
-					title={ __( 'Freemius store', 'storeengine-freemius-connector' ) }
+					title={ __( 'Freemius account', 'storeengine-freemius-connector' ) }
 					description={ __(
-						'Read-only access to your Freemius store. Find the store ID, public key and secret key in the Freemius dashboard under your store’s Settings → Keys.',
+						'Read-only access with your Freemius developer keys: Freemius dashboard → My Profile → Keys (ID, public key, secret key). One set of keys reads all your products.',
 						'storeengine-freemius-connector'
 					) }
 				/>
 				<div className="flex flex-col gap-4">
+					{ settings.legacy_store_keys && (
+						<InlineNotice type="warning">
+							{ __( 'Store keys only let Freemius list your products — they can’t read customers, subscriptions or payments. Enter your developer keys instead.', 'storeengine-freemius-connector' ) }
+						</InlineNotice>
+					) }
 					<div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-						<Field label={ __( 'Store ID', 'storeengine-freemius-connector' ) }>
-							<Input inputMode="numeric" value={ form.store_id } placeholder="12345" onChange={ ( e ) => set( 'store_id', e.target.value.replace( /\D/g, '' ) ) } />
+						<Field label={ __( 'Developer ID', 'storeengine-freemius-connector' ) } help={ __( 'Not your store ID.', 'storeengine-freemius-connector' ) }>
+							<Input inputMode="numeric" value={ form.developer_id } placeholder="12345" onChange={ ( e ) => set( 'developer_id', e.target.value.replace( /\D/g, '' ) ) } />
 						</Field>
 						<Field label={ __( 'Public key', 'storeengine-freemius-connector' ) }>
 							<Input value={ form.public_key } placeholder="pk_…" autoComplete="off" onChange={ ( e ) => set( 'public_key', e.target.value.trim() ) } />
@@ -139,8 +150,8 @@ const Connect = ( { onSaved } ) => {
 						label={ __( 'Products to migrate', 'storeengine-freemius-connector' ) }
 						help={
 							settings.products.length
-								? __( 'Products found in your Freemius store.', 'storeengine-freemius-connector' )
-								: __( 'Save & connect first — your store’s products will appear here.', 'storeengine-freemius-connector' )
+								? __( 'Products in your Freemius account.', 'storeengine-freemius-connector' )
+								: __( 'Connect first — your Freemius products will appear here.', 'storeengine-freemius-connector' )
 						}
 					>
 						{ settings.products.length > 0 && (
@@ -192,13 +203,13 @@ const Connect = ( { onSaved } ) => {
 							<div className="mt-3 grid grid-cols-1 gap-4 rounded-se border border-se-border bg-se-bg p-4 md:grid-cols-2">
 								<Field
 									label={ __( 'Product API token (fallback)', 'storeengine-freemius-connector' ) }
-									help={ secretHelp( settings.has_api_token, settings.api_token_hint, __( 'Only used when no store keys are set.', 'storeengine-freemius-connector' ) ) }
+									help={ secretHelp( settings.has_api_token, settings.api_token_hint, __( 'Only used when no developer keys are set.', 'storeengine-freemius-connector' ) ) }
 								>
 									<Input type="password" autoComplete="off" value={ form.api_token } onChange={ ( e ) => set( 'api_token', e.target.value.trim() ) } />
 								</Field>
 								<Field
 									label={ __( 'Product ID(s) by hand', 'storeengine-freemius-connector' ) }
-									help={ __( 'For the token fallback, or a product the store list does not show. Comma-separated.', 'storeengine-freemius-connector' ) }
+									help={ __( 'For the token fallback, or a product the list does not show. Comma-separated.', 'storeengine-freemius-connector' ) }
 								>
 									<Input value={ form.manual_ids } placeholder="12345, 67890" onChange={ ( e ) => set( 'manual_ids', e.target.value ) } />
 								</Field>
@@ -207,7 +218,7 @@ const Connect = ( { onSaved } ) => {
 									help={ secretHelp(
 										settings.has_webhook_secret,
 										settings.webhook_secret_hint,
-										__( 'Freemius signs webhooks with the product’s secret key. Only needed if your store list does not include it.', 'storeengine-freemius-connector' )
+										__( 'Freemius signs webhooks with the product’s secret key. Only needed if your product list does not include it.', 'storeengine-freemius-connector' )
 									) }
 								>
 									<Input type="password" autoComplete="off" value={ form.webhook_secret } onChange={ ( e ) => set( 'webhook_secret', e.target.value.trim() ) } />
@@ -221,8 +232,8 @@ const Connect = ( { onSaved } ) => {
 					</InlineNotice>
 
 					<div className="flex gap-2">
-						<Button isLoading={ saving } onClick={ saveAndTest }>
-							{ settings.has_secret_key ? __( 'Save & test connection', 'storeengine-freemius-connector' ) : __( 'Save & connect', 'storeengine-freemius-connector' ) }
+						<Button isLoading={ saving } onClick={ saveAndConnect }>
+							{ settings.products.length ? __( 'Save & continue', 'storeengine-freemius-connector' ) : __( 'Save & connect', 'storeengine-freemius-connector' ) }
 						</Button>
 					</div>
 				</div>

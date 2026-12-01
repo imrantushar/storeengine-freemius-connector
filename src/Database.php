@@ -8,7 +8,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 final class Database {
 
-	const DB_VERSION = '1.1.0';
+	const DB_VERSION = '1.2.0';
 
 	/** Freemius catalogue cache: one row per pricing (plan + license quota). */
 	public static function plans_table(): string {
@@ -132,6 +132,7 @@ final class Database {
 			license_activated INT(11) DEFAULT NULL,
 			license_cancelled TINYINT(1) NOT NULL DEFAULT 0,
 			license_key VARCHAR(191) DEFAULT NULL,
+			key_reissued TINYINT(1) NOT NULL DEFAULT 0,
 			review VARCHAR(20) DEFAULT NULL,
 			status VARCHAR(20) NOT NULL DEFAULT 'active',
 			billing VARCHAR(20) NOT NULL DEFAULT 'freemius',
@@ -199,6 +200,16 @@ final class Database {
 			KEY bound_payment_id (bound_payment_id),
 			KEY plan_cycle (fs_pricing_id,billing_cycle)
 		) {$cc};" );
+
+		// 1.2.0: licenses staged without a pricing get a per-plan key so they can be mapped.
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$wpdb->query( $wpdb->prepare(
+			"UPDATE {$records} r SET r.fs_pricing_id = %d + r.fs_plan_id,
+				r.plan_name = COALESCE( NULLIF( r.plan_name, '' ), ( SELECT MAX(p.plan_title) FROM {$plans} p WHERE p.fs_plan_id = r.fs_plan_id ), '' )
+			WHERE r.fs_pricing_id IS NULL AND r.fs_plan_id IS NOT NULL AND r.fs_subscription_id IS NULL",
+			Records::PLAN_KEY_OFFSET
+		) );
+		// phpcs:enable
 
 		update_option( 'storeengine_freemius_connector_db_version', self::DB_VERSION, false );
 	}

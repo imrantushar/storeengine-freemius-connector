@@ -81,6 +81,73 @@ final class Connector {
 			&& Helper::get_addon_active_status( 'license-management', true );
 	}
 
+	/** Addons the import needs, with whether each is on. */
+	const REQUIRED_ADDONS = [
+		'subscription'       => 'Subscription',
+		'license-management' => 'License Management',
+	];
+
+	public static function pro_active(): bool {
+		return defined( 'STOREENGINE_PRO_VERSION' ) || class_exists( '\\StoreEnginePro' );
+	}
+
+	/**
+	 * Required addons that are off.
+	 *
+	 * @return array [{slug, label, pro}]
+	 */
+	public static function missing_addons(): array {
+		if ( ! self::storeengine_active() ) {
+			return [];
+		}
+
+		$missing = [];
+		foreach ( self::REQUIRED_ADDONS as $slug => $label ) {
+			$pro = 'license-management' === $slug;
+			if ( ! Helper::get_addon_active_status( $slug, $pro ) ) {
+				$missing[] = [
+					'slug'  => $slug,
+					'label' => $label,
+					'pro'   => $pro,
+				];
+			}
+		}
+
+		return $missing;
+	}
+
+	/**
+	 * Turn the required addons on through StoreEngine's own API (same path as
+	 * its Addons page: saves the flag and fires the addon's activation hook,
+	 * which installs its tables).
+	 *
+	 * @return array|\WP_Error Slugs turned on.
+	 */
+	public static function activate_addons() {
+		$missing = self::missing_addons();
+		if ( ! $missing ) {
+			return [];
+		}
+
+		if ( array_filter( $missing, static fn( $a ) => $a['pro'] ) && ! self::pro_active() ) {
+			return new \WP_Error( 'freemius_pro_inactive', __( 'License Management is part of StoreEngine Pro. Install and activate StoreEngine Pro first.', 'storeengine-freemius-connector' ) );
+		}
+		if ( ! class_exists( '\\StoreEngine\\Addons' ) || ! method_exists( '\\StoreEngine\\Addons', 'activate' ) ) {
+			return new \WP_Error( 'freemius_addons_api', __( 'This StoreEngine version can’t turn addons on from here. Turn them on under StoreEngine → Add-ons.', 'storeengine-freemius-connector' ) );
+		}
+
+		$done = [];
+		foreach ( $missing as $addon ) {
+			$result = \StoreEngine\Addons::activate( $addon['slug'] );
+			if ( is_wp_error( $result ) && 'addon_already_activated' !== $result->get_error_code() ) {
+				return $result;
+			}
+			$done[] = $addon['slug'];
+		}
+
+		return $done;
+	}
+
 	public static function missing_storeengine_notice(): void {
 		printf(
 			'<div class="notice notice-error"><p>%s</p></div>',
@@ -92,10 +159,16 @@ final class Connector {
 		if ( self::dependencies_met() || ! current_user_can( 'manage_storeengine_settings' ) ) {
 			return;
 		}
+		// The connector page shows its own notice with a "Turn on" button.
+		if ( isset( $_GET['page'] ) && self::PAGE_SLUG === $_GET['page'] ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			return;
+		}
 
 		printf(
-			'<div class="notice notice-warning"><p>%s</p></div>',
-			esc_html__( 'StoreEngine Freemius Connector can fetch and map Freemius data now. To create and sync subscriptions it also needs StoreEngine Pro with the Subscription and License Management addons turned on.', 'storeengine-freemius-connector' )
+			'<div class="notice notice-warning"><p>%s <a href="%s">%s</a></p></div>',
+			esc_html__( 'StoreEngine Freemius Connector needs StoreEngine Pro with the Subscription and License Management addons turned on to import and sync subscriptions.', 'storeengine-freemius-connector' ),
+			esc_url( self::page_url() ),
+			esc_html__( 'Open Freemius Connector', 'storeengine-freemius-connector' )
 		);
 	}
 

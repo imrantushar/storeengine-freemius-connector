@@ -9,10 +9,13 @@ if ( ! defined( 'ABSPATH' ) ) {
 /**
  * Connection settings.
  *
- * Primary auth is the Freemius **store** scope: store ID + public key +
- * secret key (Freemius dashboard → Store → Settings → Keys). The products to
- * migrate are picked from the store's product list. A product API bearer
- * token can still be used as a fallback.
+ * Primary auth is the Freemius **developer** scope: developer ID + public key
+ * + secret key (Freemius dashboard → My Profile → Keys). One set of keys reads
+ * every product; the products to migrate are picked from the developer's
+ * product list. A product API bearer token can still be used as a fallback.
+ *
+ * Store keys are not enough: Freemius only lets them list products, not read
+ * customers, subscriptions, licenses or payments.
  *
  * Secrets are never sent back to the browser — reads return whether they are
  * set plus a masked tail.
@@ -24,7 +27,9 @@ final class Settings {
 	const SECRETS = [ 'secret_key', 'api_token', 'webhook_secret' ];
 
 	const DEFAULTS = [
-		'store_id'       => 0,
+		'developer_id'   => 0,
+		// Developer-scope collection name that worked ("plugins" or "products").
+		'path_noun'      => 'plugins',
 		'public_key'     => '',
 		'secret_key'     => '',
 		'product_ids'    => [],
@@ -51,14 +56,21 @@ final class Settings {
 		return array_values( array_filter( array_map( 'absint', (array) self::get_value( 'product_ids' ) ) ) );
 	}
 
-	public static function has_store_keys(): bool {
+	public static function has_keys(): bool {
 		$s = self::get();
 
-		return absint( $s['store_id'] ) > 0 && '' !== (string) $s['public_key'] && '' !== (string) $s['secret_key'];
+		return absint( $s['developer_id'] ) > 0 && '' !== (string) $s['public_key'] && '' !== (string) $s['secret_key'];
 	}
 
 	public static function has_credentials(): bool {
-		return self::has_store_keys() || '' !== (string) self::get_value( 'api_token' );
+		return self::has_keys() || '' !== (string) self::get_value( 'api_token' );
+	}
+
+	/** Keys saved by v1.1.0's store-key form, which cannot read data. */
+	public static function has_legacy_store_keys(): bool {
+		$s = self::get();
+
+		return ! empty( $s['store_id'] ) && empty( $s['developer_id'] );
 	}
 
 	public static function is_connected(): bool {
@@ -83,10 +95,17 @@ final class Settings {
 	}
 
 	public static function to_public(): array {
-		$s = self::get();
+		$s      = self::get();
+		$legacy = self::has_legacy_store_keys();
+		// v1.1.0 store keys can't read data: don't present them as this account's keys.
+		if ( $legacy ) {
+			$s['public_key'] = '';
+			$s['secret_key'] = '';
+		}
 
 		return [
-			'store_id'            => absint( $s['store_id'] ) ? absint( $s['store_id'] ) : '',
+			'developer_id'        => absint( $s['developer_id'] ) ? absint( $s['developer_id'] ) : '',
+			'legacy_store_keys'   => $legacy,
 			'public_key'          => (string) $s['public_key'],
 			'has_secret_key'      => '' !== (string) $s['secret_key'],
 			'secret_key_hint'     => self::mask( (string) $s['secret_key'] ),
@@ -113,9 +132,20 @@ final class Settings {
 	public static function update( array $input ): array {
 		$s = self::get();
 
-		if ( array_key_exists( 'store_id', $input ) ) {
-			$s['store_id'] = absint( $input['store_id'] );
+		if ( array_key_exists( 'developer_id', $input ) ) {
+			$new_id     = absint( $input['developer_id'] );
+			$new_secret = ! empty( $input['secret_key'] ) && '' !== trim( (string) $input['secret_key'] );
+			$changed    = $new_id !== absint( $s['developer_id'] );
+			// A secret saved for another account (or v1.1.0 store keys) is no use here.
+			if ( $new_id && ( $changed || ! empty( $s['store_id'] ) ) && ! $new_secret ) {
+				$s['secret_key'] = '';
+			}
+			$s['developer_id'] = $new_id;
+			if ( $new_id ) {
+				unset( $s['store_id'] );
+			}
 		}
+
 		if ( array_key_exists( 'public_key', $input ) ) {
 			$s['public_key'] = trim( sanitize_text_field( (string) $input['public_key'] ) );
 		}
@@ -150,7 +180,25 @@ final class Settings {
 		return self::to_public();
 	}
 
-	/** Remember the store's products (incl. their secret keys when Freemius returns them). */
+	public static function set_value( string $key, $value ): void {
+		$s         = self::get();
+		$s[ $key ] = $value;
+		update_option( self::OPTION, $s, false );
+	}
+
+	/** @return int[] Freemius products of type "bundle". */
+	public static function bundle_product_ids(): array {
+		$ids = [];
+		foreach ( (array) self::get_value( 'products' ) as $product ) {
+			if ( 'bundle' === ( $product['type'] ?? '' ) ) {
+				$ids[] = (int) $product['id'];
+			}
+		}
+
+		return $ids;
+	}
+
+	/** Remember the developer's products (incl. their secret keys when Freemius returns them). */
 	public static function set_products( array $products ): void {
 		$s             = self::get();
 		$s['products'] = array_values( $products );

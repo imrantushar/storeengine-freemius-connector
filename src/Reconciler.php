@@ -382,8 +382,10 @@ final class Reconciler {
 		$expires = $record->license_expiration ? $record->license_expiration : null;
 		$license->set_expires_at( $expires );
 
-		if ( null !== $record->license_quota ) {
-			$license->set_activation_limit( (int) $record->license_quota );
+		// Freemius: a null quota is unlimited — StoreEngine's 0. Only trust
+		// it when the license itself was fetched (its key is staged).
+		if ( null !== $record->license_quota || ! empty( $record->license_key ) ) {
+			$license->set_activation_limit( null === $record->license_quota ? 0 : (int) $record->license_quota );
 		}
 
 		$ended  = in_array( self::target_status( $record ), [ 'cancelled', 'expired' ], true ) && $record->fs_subscription_id;

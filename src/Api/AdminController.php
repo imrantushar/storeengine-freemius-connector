@@ -57,6 +57,7 @@ final class AdminController {
 		self::route( '/test', WP_REST_Server::CREATABLE, [ __CLASS__, 'test_connection' ] );
 		self::route( '/status', WP_REST_Server::READABLE, [ __CLASS__, 'status' ] );
 		self::route( '/tick', WP_REST_Server::CREATABLE, [ __CLASS__, 'tick' ] );
+		self::route( '/addons/activate', WP_REST_Server::CREATABLE, [ __CLASS__, 'activate_addons' ] );
 
 		self::route( '/fetch', WP_REST_Server::CREATABLE, [ __CLASS__, 'start_fetch' ] );
 		self::route( '/fetch/cancel', WP_REST_Server::CREATABLE, [ __CLASS__, 'cancel_fetch' ] );
@@ -93,27 +94,57 @@ final class AdminController {
 	}
 
 	/**
-	 * Store keys: list the store's products (remembered for the product
-	 * picker). Then check each selected product is readable.
+	 * Developer keys: list the developer's products (remembered for the
+	 * product picker, together with the path style that worked). Then check
+	 * each selected product is readable.
 	 */
 	public static function test_connection() {
+		if ( Settings::has_legacy_store_keys() && ! Settings::has_credentials() ) {
+			return new WP_Error( 'freemius_store_keys', __( 'Freemius store keys can only list products, not read customers, subscriptions or payments. Enter your developer ID, public key and secret key (Freemius → My Profile → Keys).', 'storeengine-freemius-connector' ), [ 'status' => 400 ] );
+		}
 		if ( ! Settings::has_credentials() ) {
-			return new WP_Error( 'freemius_not_connected', __( 'Add your Freemius store ID, public key and secret key first.', 'storeengine-freemius-connector' ), [ 'status' => 400 ] );
+			return new WP_Error( 'freemius_not_connected', __( 'Add your Freemius developer ID, public key and secret key first.', 'storeengine-freemius-connector' ), [ 'status' => 400 ] );
 		}
 
 		$client   = new FreemiusClient();
 		$products = [];
 
-		if ( $client->uses_store_scope() ) {
-			$list = $client->store_products();
+		if ( $client->uses_keys() ) {
+			$list = $client->products_list();
 			if ( is_wp_error( $list ) ) {
-				return new WP_Error( $list->get_error_code(), sprintf(
-					/* translators: %s: error. */
-					__( 'Could not read the store’s products: %s', 'storeengine-freemius-connector' ),
-					$list->get_error_message()
-				), [ 'status' => 400 ] );
+				$status = (int) ( $list->get_error_data()['status'] ?? 0 );
+
+				$developers = $client->detect_store_keys();
+				if ( null !== $developers ) {
+					$developer_id = $developers[0] ?? 0;
+
+					return new WP_Error( 'freemius_store_keys', $developer_id
+						? sprintf(
+							/* translators: 1: store id, 2: developer id. */
+							__( 'These are your store keys (store %1$d). Freemius only lets store keys list products, not read customers or payments. Enter your developer keys from Freemius → My Profile → Keys — your developer ID is %2$d.', 'storeengine-freemius-connector' ),
+							(int) Settings::get_value( 'developer_id' ),
+							$developer_id
+						)
+						: sprintf(
+							/* translators: %d: store id. */
+							__( 'These are your store keys (store %d). Freemius only lets store keys list products. Enter your developer keys from Freemius → My Profile → Keys.', 'storeengine-freemius-connector' ),
+							(int) Settings::get_value( 'developer_id' )
+						), [
+							'status'       => 400,
+							'developer_id' => $developer_id,
+						] );
+				}
+
+				return new WP_Error( $list->get_error_code(), 401 === $status
+					? __( 'Freemius did not accept these keys. Use the developer ID, public key and secret key from Freemius → My Profile → Keys (store keys cannot read customer data).', 'storeengine-freemius-connector' )
+					: sprintf(
+						/* translators: %s: error. */
+						__( 'Could not read your Freemius products: %s', 'storeengine-freemius-connector' ),
+						$list->get_error_message()
+					), [ 'status' => 400 ] );
 			}
 			Settings::set_products( $list );
+			Settings::set_value( 'path_noun', $client->noun() );
 			$products = array_map( static fn( $p ) => [ 'id' => $p['id'], 'title' => $p['title'] ?? '' ], $list );
 		}
 
@@ -136,9 +167,10 @@ final class AdminController {
 
 		return rest_ensure_response( [
 			'ok'       => true,
-			'scope'    => $client->uses_store_scope() ? 'store' : 'product',
+			'scope'    => $client->uses_keys() ? 'developer' : 'product',
 			'products' => $products,
 			'checked'  => $checked,
+			'ready'    => ! empty( $checked ),
 			'settings' => Settings::to_public(),
 		] );
 	}
@@ -156,6 +188,18 @@ final class AdminController {
 		return $res;
 	}
 
+	public static function activate_addons() {
+		$result = Connector::activate_addons();
+		if ( is_wp_error( $result ) ) {
+			return new WP_Error( $result->get_error_code(), $result->get_error_message(), [ 'status' => 400 ] );
+		}
+
+		return rest_ensure_response( [
+			'activated'      => $result,
+			'missing_addons' => Connector::missing_addons(),
+		] );
+	}
+
 	public static function status() {
 		return rest_ensure_response( [
 			'review'           => Reviewer::state(),
@@ -168,6 +212,9 @@ final class AdminController {
 			'unmapped'         => Records::query( [ 'mapped' => 'no', 'status' => array_diff( Records::STATUSES, [ 'replaced' ] ) ], 1, 1 )['total'],
 			'connected'        => Settings::is_connected(),
 			'dependencies_met' => Connector::dependencies_met(),
+			'missing_addons'   => Connector::missing_addons(),
+			'pro_active'       => Connector::pro_active(),
+			'plugins_url'      => admin_url( 'plugins.php' ),
 			'gemcrm'           => Campaigns::gemcrm_available(),
 		] );
 	}
@@ -338,6 +385,7 @@ final class AdminController {
 				'billing'       => $filters['billing'],
 				'apply_state'   => $filters['apply_state'],
 				'mapped'        => $filters['mapped'],
+				'key_reissued'  => $filters['key_reissued'],
 				'search'        => $filters['search'],
 			], static fn( $v ) => '' !== $v && 0 !== $v && null !== $v ) ),
 		] ) );

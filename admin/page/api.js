@@ -14,6 +14,7 @@ export const api = {
 	test: () => post( '/test' ),
 	status: () => get( '/status' ),
 	tick: () => post( '/tick' ),
+	activateAddons: () => post( '/addons/activate' ),
 	startFetch: () => post( '/fetch' ),
 	cancelFetch: () => post( '/fetch/cancel' ),
 	map: () => get( '/map' ),

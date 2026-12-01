@@ -38,6 +38,7 @@ final class Importer {
 			'phases'      => [],
 			'phase_index' => 0,
 			'after_id'    => 0,
+			'after_sort'  => '',
 			'totals'      => [],
 			'done'        => [],
 			'imported'    => 0,
@@ -93,6 +94,7 @@ final class Importer {
 			'phases'      => $phases,
 			'phase_index' => 0,
 			'after_id'    => 0,
+			'after_sort'  => '',
 			'totals'      => $totals,
 			'done'        => array_fill_keys( $phases, 0 ),
 			'imported'    => 0,
@@ -128,18 +130,19 @@ final class Importer {
 
 		switch ( $phase ) {
 			case 'customers':
-				return [ Database::users_table(), 'fs_user_id', "review = 'new' AND email <> ''" ];
+				return [ Database::users_table(), 'fs_user_id', "review = 'new' AND email <> ''", 'created_at' ];
 			case 'purchases':
-				return [ Database::records_table(), 'id', "review = 'new' AND status <> 'replaced' AND status IN ({$in}) AND price_id IS NOT NULL AND billing = 'freemius'" ];
+				// Licenses nobody claimed (no Freemius user) have no customer to give them to.
+				return [ Database::records_table(), 'id', "review = 'new' AND email IS NOT NULL AND email <> '' AND status <> 'replaced' AND status IN ({$in}) AND price_id IS NOT NULL AND billing = 'freemius'", 'started_at' ];
 			case 'link':
-				return [ Database::records_table(), 'id', "review = 'exists' AND price_id IS NOT NULL AND billing = 'freemius'" ];
+				return [ Database::records_table(), 'id', "review = 'exists' AND price_id IS NOT NULL AND billing = 'freemius'", 'started_at' ];
 			case 'payments':
-				return [ Database::payments_table(), 'id', "review = 'new' AND type = 'payment' AND price_id IS NOT NULL" ];
+				return [ Database::payments_table(), 'id', "review = 'new' AND type = 'payment' AND price_id IS NOT NULL", 'created' ];
 			case 'refunds':
-				return [ Database::payments_table(), 'id', "review = 'new' AND type = 'refund'" ];
+				return [ Database::payments_table(), 'id', "review = 'new' AND type = 'refund'", 'created' ];
 		}
 
-		return [ '', '', '0=1' ];
+		return [ '', '', '0=1', '' ];
 	}
 
 	public static function count( string $phase ): int {
@@ -177,7 +180,20 @@ final class Importer {
 		[ $table, $key, $where ] = self::source( $phase );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared
-		$ids = array_map( 'intval', (array) $wpdb->get_col( $wpdb->prepare( "SELECT {$key} FROM {$table} WHERE {$key} > %d AND {$where} ORDER BY {$key} ASC LIMIT %d", (int) $state['after_id'], self::CHUNK ) ) );
+		// Oldest first (Freemius lists newest first), so StoreEngine IDs follow
+		// the real dates. Cursor = (date, id) so equal dates never repeat or skip.
+		[ , , , $date_col ] = self::source( $phase );
+		$sort  = "COALESCE({$date_col}, '1970-01-01 00:00:00')";
+		$after = (string) ( $state['after_sort'] ?? '' );
+		$rows  = '' === $after
+			? $wpdb->get_results( $wpdb->prepare( "SELECT {$key} AS k, {$sort} AS d FROM {$table} WHERE {$where} ORDER BY {$sort} ASC, {$key} ASC LIMIT %d", self::CHUNK ) )
+			: $wpdb->get_results( $wpdb->prepare( "SELECT {$key} AS k, {$sort} AS d FROM {$table} WHERE ( {$sort} > %s OR ( {$sort} = %s AND {$key} > %d ) ) AND {$where} ORDER BY {$sort} ASC, {$key} ASC LIMIT %d", $after, $after, (int) $state['after_id'], self::CHUNK ) );
+		$ids   = [];
+		$dates = [];
+		foreach ( (array) $rows as $row ) {
+			$ids[]                   = (int) $row->k;
+			$dates[ (int) $row->k ] = (string) $row->d;
+		}
 
 		foreach ( $ids as $id ) {
 			try {
@@ -196,13 +212,15 @@ final class Importer {
 
 			$state['done'][ $phase ] = ( $state['done'][ $phase ] ?? 0 ) + 1;
 			$state['after_id']       = $id;
+			$state['after_sort']     = $dates[ $id ];
 			// Save per item so progress survives a timeout mid-chunk.
 			self::save( $state );
 		}
 
 		if ( count( $ids ) < self::CHUNK ) {
 			++$state['phase_index'];
-			$state['after_id'] = 0;
+			$state['after_id']   = 0;
+			$state['after_sort'] = '';
 			if ( ! isset( $state['phases'][ $state['phase_index'] ] ) ) {
 				$state['running']     = false;
 				$state['finished_at'] = Records::now();

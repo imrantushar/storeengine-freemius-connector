@@ -11,38 +11,54 @@ if ( ! defined( 'ABSPATH' ) ) {
 /**
  * Read client for the Freemius REST API (v1).
  *
- * Store scope (default): requests go to /v1/stores/{store_id}/plugins/{id}/…
- * and are signed the way Freemius's own PHP SDK signs them:
+ * Developer scope (default): requests go to
+ * /v1/developers/{developer_id}/plugins/{id}/… and are signed the way
+ * Freemius's own PHP SDK signs them:
  *
- *   Authorization: FS {store_id}:{public_key}:{signature}
+ *   Authorization: FS {developer_id}:{public_key}:{signature}
  *   signature      = base64url_nopad( hex( HMAC-SHA256( string_to_sign, secret ) ) )
  *   string_to_sign = METHOD \n content-md5 \n content-type \n Date \n path
  *
  * where path is the canonical "/v1/….json" path without the query string and
  * Date is RFC 2822. Fallback: a product API bearer token on
  * /v1/products/{id}/….
+ *
+ * Store keys are not used: Freemius only lets them list the store's products
+ * (every /v1/stores/{id}/plugins/{id}/… path is "Invalid request path"), so
+ * they cannot read customers, subscriptions, licenses or payments.
  */
 final class FreemiusClient {
 
 	const HOST      = 'https://api.freemius.com';
 	const PAGE_SIZE = 50;
 
-	private int $store_id;
+	private int $developer_id;
 	private string $public_key;
 	private string $secret_key;
 	private string $token;
+	/** Developer-scope collection name: the SDK uses "plugins", the API docs "products". */
+	private string $noun;
 
 	public function __construct( ?array $credentials = null ) {
 		$s = $credentials ?? Settings::get();
 
-		$this->store_id   = absint( $s['store_id'] ?? 0 );
-		$this->public_key = (string) ( $s['public_key'] ?? '' );
-		$this->secret_key = (string) ( $s['secret_key'] ?? '' );
-		$this->token      = (string) ( $s['api_token'] ?? '' );
+		$this->developer_id = absint( $s['developer_id'] ?? 0 );
+		$this->public_key   = (string) ( $s['public_key'] ?? '' );
+		$this->secret_key   = (string) ( $s['secret_key'] ?? '' );
+		$this->token        = (string) ( $s['api_token'] ?? '' );
+		$this->noun         = 'products' === ( $s['path_noun'] ?? '' ) ? 'products' : 'plugins';
 	}
 
-	public function uses_store_scope(): bool {
-		return $this->store_id > 0 && '' !== $this->public_key && '' !== $this->secret_key;
+	public function uses_keys(): bool {
+		return $this->developer_id > 0 && '' !== $this->public_key && '' !== $this->secret_key;
+	}
+
+	public function set_noun( string $noun ): void {
+		$this->noun = 'products' === $noun ? 'products' : 'plugins';
+	}
+
+	public function noun(): string {
+		return $this->noun;
 	}
 
 	/**
@@ -51,8 +67,8 @@ final class FreemiusClient {
 	 */
 	public function product_path( int $product_id, string $resource ): string {
 		$resource = ltrim( $resource, '/' );
-		$base     = $this->uses_store_scope()
-			? '/v1/stores/' . $this->store_id . '/plugins/' . $product_id
+		$base     = $this->uses_keys()
+			? '/v1/developers/' . $this->developer_id . '/' . $this->noun . '/' . $product_id
 			: '/v1/products/' . $product_id;
 
 		if ( '' === $resource || '.json' === $resource ) {
@@ -63,7 +79,7 @@ final class FreemiusClient {
 	}
 
 	/**
-	 * Signature for a store-scope request (exposed for tests).
+	 * Request signature, Freemius SDK algorithm (exposed for tests).
 	 */
 	public static function signature( string $method, string $path, string $date, string $secret, string $content_md5 = '', string $content_type = 'application/json' ): string {
 		$string_to_sign = implode( "\n", [ strtoupper( $method ), $content_md5, $content_type, $date, $path ] );
@@ -77,8 +93,8 @@ final class FreemiusClient {
 	 * @return object|WP_Error
 	 */
 	public function request( string $path, array $query = [] ) {
-		if ( ! $this->uses_store_scope() && '' === $this->token ) {
-			return new WP_Error( 'freemius_no_credentials', __( 'Add your Freemius store ID, public key and secret key first.', 'storeengine-freemius-connector' ) );
+		if ( ! $this->uses_keys() && '' === $this->token ) {
+			return new WP_Error( 'freemius_no_credentials', __( 'Add your Freemius developer ID, public key and secret key first.', 'storeengine-freemius-connector' ) );
 		}
 
 		$url = add_query_arg( $query, self::HOST . $path );
@@ -89,13 +105,13 @@ final class FreemiusClient {
 				'Content-Type' => 'application/json',
 			];
 
-			if ( $this->uses_store_scope() ) {
+			if ( $this->uses_keys() ) {
 				$date                     = gmdate( 'D, d M Y H:i:s O' );
 				$headers['Date']          = $date;
 				$headers['Authorization'] = sprintf(
 					'%s %d:%s:%s',
 					$this->secret_key !== $this->public_key ? 'FS' : 'FSP',
-					$this->store_id,
+					$this->developer_id,
 					$this->public_key,
 					self::signature( 'GET', $path, $date, $this->secret_key )
 				);
@@ -152,16 +168,28 @@ final class FreemiusClient {
 	}
 
 	/**
-	 * Products in the store (store scope only).
+	 * The developer's products (developer keys only). Tries the SDK's
+	 * "plugins" path, then the docs' "products" path, and remembers which.
 	 *
 	 * @return array|WP_Error [{id, title, slug, secret_key?}]
 	 */
-	public function store_products() {
-		if ( ! $this->uses_store_scope() ) {
-			return new WP_Error( 'freemius_no_store', __( 'Listing products needs the store ID, public key and secret key.', 'storeengine-freemius-connector' ) );
+	public function products_list() {
+		if ( ! $this->uses_keys() ) {
+			return new WP_Error( 'freemius_no_keys', __( 'Listing products needs the developer ID, public key and secret key.', 'storeengine-freemius-connector' ) );
 		}
 
-		$body = $this->request( '/v1/stores/' . $this->store_id . '/plugins.json', [ 'count' => 100 ] );
+		$body = null;
+		foreach ( [ $this->noun, 'plugins' === $this->noun ? 'products' : 'plugins' ] as $noun ) {
+			$body = $this->request( '/v1/developers/' . $this->developer_id . '/' . $noun . '.json', [ 'count' => 100 ] );
+			if ( ! is_wp_error( $body ) ) {
+				$this->set_noun( $noun );
+				break;
+			}
+			// Only a wrong path is worth retrying; auth errors are final.
+			if ( 400 !== (int) ( $body->get_error_data()['status'] ?? 0 ) ) {
+				break;
+			}
+		}
 		if ( is_wp_error( $body ) ) {
 			return $body;
 		}
@@ -172,8 +200,44 @@ final class FreemiusClient {
 			'id'         => (int) ( $p->id ?? 0 ),
 			'title'      => (string) ( $p->title ?? $p->slug ?? '' ),
 			'slug'       => (string) ( $p->slug ?? '' ),
+			'type'       => (string) ( $p->type ?? '' ),
 			'secret_key' => (string) ( $p->secret_key ?? '' ),
 		], static fn( $v ) => '' !== $v ), is_array( $list ) ? $list : [] );
+	}
+
+	/**
+	 * Store keys pasted into the developer fields are a common mix-up (the
+	 * store settings page also shows an ID + public + secret key). If these
+	 * keys work as store keys, return the developer ID(s) that own the
+	 * store's products so the admin can be told exactly what to enter.
+	 *
+	 * @return int[]|null Developer IDs, or null when they aren't store keys.
+	 */
+	public function detect_store_keys(): ?array {
+		if ( ! $this->uses_keys() ) {
+			return null;
+		}
+
+		$path = '/v1/stores/' . $this->developer_id . '/plugins.json';
+		$date = gmdate( 'D, d M Y H:i:s O' );
+		$res  = wp_remote_get( self::HOST . $path . '?count=100', [
+			'timeout' => 20,
+			'headers' => [
+				'Accept'        => 'application/json',
+				'Content-Type'  => 'application/json',
+				'Date'          => $date,
+				'Authorization' => sprintf( 'FS %d:%s:%s', $this->developer_id, $this->public_key, self::signature( 'GET', $path, $date, $this->secret_key ) ),
+			],
+		] );
+
+		if ( is_wp_error( $res ) || 200 !== (int) wp_remote_retrieve_response_code( $res ) ) {
+			return null;
+		}
+
+		$body = json_decode( wp_remote_retrieve_body( $res ) );
+		$list = is_object( $body ) ? ( $body->plugins ?? $body->products ?? [] ) : [];
+
+		return array_values( array_unique( array_filter( array_map( static fn( $p ) => (int) ( $p->developer_id ?? 0 ), is_array( $list ) ? $list : [] ) ) ) );
 	}
 
 	/**

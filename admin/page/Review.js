@@ -316,6 +316,37 @@ const Review = ( { status, refresh, goTo } ) => {
 											c.unmapped
 										) }
 									</CountLine>
+									<CountLine kind={ k.key } value={ c.unassigned }>
+										{ sprintf(
+											/* translators: %d: count. */
+											__( '%d unassigned licenses (no customer) — skipped', 'storeengine-freemius-connector' ),
+											c.unassigned
+										) }
+									</CountLine>
+									<CountLine kind={ k.key } value={ c.shared_key } tone="text-amber-700">
+										{ sprintf(
+											/* translators: %d: count. */
+											__( '%d licenses share a Freemius bundle key — the bundle keeps it, its other products get new keys', 'storeengine-freemius-connector' ),
+											c.shared_key
+										) }
+									</CountLine>
+									<CountLine
+										kind={ k.key }
+										value={ c.reissued }
+										tone="text-amber-700"
+										onClick={ () => {
+											const url = new URL( window.location.href );
+											url.searchParams.set( 'tab', 'customers' );
+											url.searchParams.set( 'key_reissued', '1' );
+											window.location.href = url.toString();
+										} }
+									>
+										{ sprintf(
+											/* translators: %d: count. */
+											__( '%d bundled licenses got a new key — tell these customers (list & CSV)', 'storeengine-freemius-connector' ),
+											c.reissued
+										) }
+									</CountLine>
 									<CountLine kind={ k.key } value={ c.excluded }>
 										{ sprintf(
 											/* translators: %d: count. */

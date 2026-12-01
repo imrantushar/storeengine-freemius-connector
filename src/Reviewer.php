@@ -242,10 +242,14 @@ final class Reviewer {
 
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared
 		$u = $wpdb->get_row( "SELECT SUM(review = 'new') AS new_, SUM(review = 'exists') AS exists_, SUM(review IS NULL) AS unreviewed FROM {$users}" );
-		$r = $wpdb->get_row( "SELECT
-				SUM(review = 'new' AND status <> 'replaced' AND status IN ({$in}) AND price_id IS NOT NULL) AS new_,
-				SUM(review = 'new' AND status <> 'replaced' AND status IN ({$in}) AND price_id IS NULL) AS unmapped,
-				SUM(review = 'new' AND ( status = 'replaced' OR status NOT IN ({$in}) )) AS excluded,
+		$owned = "email IS NOT NULL AND email <> ''";
+		$r     = $wpdb->get_row( "SELECT
+				SUM(review = 'new' AND {$owned} AND status <> 'replaced' AND status IN ({$in}) AND price_id IS NOT NULL) AS new_,
+				SUM(review = 'new' AND {$owned} AND status <> 'replaced' AND status IN ({$in}) AND price_id IS NULL) AS unmapped,
+				SUM(review = 'new' AND {$owned} AND ( status = 'replaced' OR status NOT IN ({$in}) )) AS excluded,
+				SUM(review = 'new' AND NOT ({$owned})) AS unassigned,
+				SUM(status <> 'replaced' AND license_key IS NOT NULL AND EXISTS (SELECT 1 FROM {$records} r2 WHERE r2.license_key = {$records}.license_key AND r2.fs_license_id <> {$records}.fs_license_id AND r2.status <> 'replaced')) AS shared_key,
+				SUM(key_reissued = 1) AS reissued,
 				SUM(review = 'exists') AS exists_,
 				SUM(review = 'exists' AND price_id IS NOT NULL) AS linkable,
 				SUM(review = 'linked') AS linked,
@@ -277,6 +281,9 @@ final class Reviewer {
 				'new'        => $i( $r->new_ ?? 0 ),
 				'unmapped'   => $i( $r->unmapped ?? 0 ),
 				'excluded'   => $i( $r->excluded ?? 0 ),
+				'unassigned' => $i( $r->unassigned ?? 0 ),
+				'shared_key' => $i( $r->shared_key ?? 0 ),
+				'reissued'   => $i( $r->reissued ?? 0 ),
 				'exists'     => $i( $r->exists_ ?? 0 ),
 				'linkable'   => $i( $r->linkable ?? 0 ),
 				'linked'     => $i( $r->linked ?? 0 ),
