@@ -1,0 +1,19 @@
+{
+  "slug": "storeengine-freemius-connector",
+  "textdomain": "storeengine-freemius-connector",
+  "mainFile": "storeengine-freemius-connector.php",
+  "languages": "languages",
+  "zipName": "{slug}.{version}.zip",
+  "outputDir": "..",
+
+  "steps": { "js": true, "composer": false, "strauss": false, "pot": true, "zip": true },
+
+  "js": { "install": "auto", "buildScript": "build" },
+
+  "pot": {
+    "exclude": [ "node_modules", "admin", "build-tools", "dist", ".build-cache", ".git", "languages" ]
+  },
+
+  "autoDownloadTools": true,
+  "toolVersions": { "wpCli": "2.12.0" }
+}

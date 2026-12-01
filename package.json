@@ -1,0 +1,24 @@
+{
+  "name": "storeengine-freemius-connector",
+  "version": "1.0.0",
+  "description": "Move a Freemius customer base to StoreEngine and keep Freemius-billed subscriptions in sync.",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "build": "wp-scripts build",
+    "start": "wp-scripts start",
+    "wp:pot": "node build-tools/build.mjs --only=pot",
+    "dist": "node build-tools/build.mjs",
+    "dist:zip": "node build-tools/build.mjs --only=zip",
+    "dist:dev": "node build-tools/build.mjs --dev"
+  },
+  "devDependencies": {
+    "@wordpress/scripts": "^32.0.0",
+    "archiver": "^8.0.0",
+    "ignore": "^7.0.6",
+    "tailwindcss": "^3.4.19"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
