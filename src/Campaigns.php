@@ -40,6 +40,7 @@ final class Campaigns {
 			'billing'       => sanitize_key( (string) ( $src['billing'] ?? '' ) ),
 			'apply_state'   => sanitize_key( (string) ( $src['apply_state'] ?? '' ) ),
 			'mapped'        => sanitize_key( (string) ( $src['mapped'] ?? '' ) ),
+			'key_reissued'  => ! empty( $src['key_reissued'] ) ? 1 : 0,
 			'fs_product_id' => absint( $src['fs_product_id'] ?? 0 ),
 			'search'        => sanitize_text_field( (string) ( $src['search'] ?? '' ) ),
 			'ids'           => isset( $src['ids'] ) ? array_map( 'absint', (array) ( is_string( $src['ids'] ) ? explode( ',', $src['ids'] ) : $src['ids'] ) ) : [],
@@ -56,7 +57,11 @@ final class Campaigns {
 
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- verified above.
 		$filters = self::filters_from( wp_unslash( $_GET ) );
-		$columns = [ 'email', 'first_name', 'last_name', 'marketing_allowed', 'status', 'plan_name', 'billing_cycle', 'licenses', 'amount', 'currency', 'gateway', 'started_at', 'next_payment', 'canceled_at', 'license_expiration', 'fs_user_id', 'fs_subscription_id', 'fs_license_id', 'apply_state', 'se_subscription_id', 'se_license_id' ];
+		$columns = [ 'email', 'first_name', 'last_name', 'marketing_allowed', 'status', 'product', 'plan_name', 'billing_cycle', 'licenses', 'amount', 'currency', 'gateway', 'started_at', 'next_payment', 'canceled_at', 'license_expiration', 'fs_user_id', 'fs_subscription_id', 'fs_license_id', 'apply_state', 'se_subscription_id', 'se_license_id', 'key_reissued', 'new_license_key' ];
+		$titles  = [];
+		foreach ( (array) Settings::get_value( 'products' ) as $product ) {
+			$titles[ (int) ( $product['id'] ?? 0 ) ] = (string) ( $product['title'] ?? '' );
+		}
 
 		nocache_headers();
 		header( 'Content-Type: text/csv; charset=utf-8' );
@@ -69,6 +74,17 @@ final class Campaigns {
 		do {
 			$result = Records::query( $filters, $page, 500 );
 			foreach ( $result['items'] as $row ) {
+				$row['product'] = $titles[ (int) $row['fs_product_id'] ] ?? $row['fs_product_id'];
+				// Bundled products get a new StoreEngine key: export it so the
+				// customer can be told which key to use from now on.
+				$row['new_license_key'] = '';
+				if ( ! empty( $row['key_reissued'] ) && $row['se_license_id'] && class_exists( '\\StoreEnginePro\\Addons\\LicenseManagement\\Classes\\License' ) ) {
+					try {
+						$row['new_license_key'] = ( new \StoreEnginePro\Addons\LicenseManagement\Classes\License( (int) $row['se_license_id'] ) )->get_license_key();
+					} catch ( \Throwable $e ) {
+						$row['new_license_key'] = '';
+					}
+				}
 				$line = [];
 				foreach ( $columns as $col ) {
 					$value = $row[ $col ] ?? '';

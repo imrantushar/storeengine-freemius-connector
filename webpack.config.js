@@ -1,11 +1,7 @@
 /**
- * Admin bundle, injected into StoreEngine's admin app like StoreEngine Pro's.
- *
- * Shared UI (TopBar, the `ui/` kit, hooks, helpers) is imported from the
- * StoreEngine checkout next to this plugin, and react-redux /
- * react-router-dom / formik are externalized to the globals StoreEngine's
- * bundle exposes so this bundle uses the same instances (React context is
- * module-scoped).
+ * Admin app for the connector's own top-level page (no StoreEngine admin app
+ * on that page). The shared `ui/` kit is imported from the StoreEngine
+ * checkout next to this plugin.
  */
 const defaultConfig = require( '@wordpress/scripts/config/webpack.config' );
 const path = require( 'path' );
@@ -20,14 +16,6 @@ module.exports = {
 	output: {
 		filename: '[name].js',
 		path: path.resolve( __dirname, 'assets/build' ),
-	},
-	externals: {
-		jquery: 'jQuery',
-		$: 'jQuery',
-		StoreEngineGlobal: 'StoreEngineGlobal',
-		'react-redux': 'StoreEngineReactRedux',
-		'react-router-dom': 'StoreEngineReactRouterDOM',
-		formik: 'StoreEngineFormik',
 	},
 	resolve: {
 		...defaultConfig.resolve,

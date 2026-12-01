@@ -264,7 +264,7 @@ final class Reconciler {
 			}
 
 			$payment_id = 'fs_' . (int) $payment->id;
-			if ( self::payment_recorded( $payment_id ) ) {
+			if ( Reviewer::order_id_for_payment( (int) $payment->id ) ) {
 				continue;
 			}
 
@@ -287,7 +287,8 @@ final class Reconciler {
 			$renewal->set_payment_method( Billing::METHOD );
 			$renewal->set_payment_method_title( __( 'Billed via Freemius', 'storeengine-freemius-connector' ) );
 			$renewal->set_transaction_id( $payment_id );
-			$renewal->update_meta_data( '_freemius_payment_id', $payment_id );
+			// Same key StoreEngine's old Freemius import used, so history and sync never double up.
+			$renewal->update_meta_data( '_freemius_order_id', (int) $payment->id );
 			$renewal->update_meta_data( '_freemius_subscription_id', (int) $record->fs_subscription_id );
 			$renewal->save();
 
@@ -296,6 +297,11 @@ final class Reconciler {
 			// subscription then advances (dates, reactivation) off that order.
 			$renewal->mark_as_paid_force( __( 'Paid in Freemius.', 'storeengine-freemius-connector' ) );
 			$subscription->payment_complete( $payment_id );
+
+			$staged = Payments::find( (int) $payment->id );
+			if ( $staged ) {
+				Payments::update( (int) $staged->id, [ 'review' => 'exists', 'apply_state' => 'applied', 'se_order_id' => $renewal->get_id() ] );
+			}
 			$subscription->add_order_note( sprintf(
 				/* translators: 1: amount, 2: Freemius payment id. */
 				__( 'Renewal of %1$s recorded from Freemius (payment %2$s).', 'storeengine-freemius-connector' ),
@@ -303,20 +309,6 @@ final class Reconciler {
 				(int) $payment->id
 			) );
 		}
-	}
-
-	/**
-	 * Uncached on purpose: Helper::get_order_id_by_meta() caches misses for a
-	 * day, which would let the same Freemius payment be recorded twice.
-	 */
-	private static function payment_recorded( string $payment_id ): bool {
-		global $wpdb;
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		return (bool) $wpdb->get_var( $wpdb->prepare(
-			"SELECT order_id FROM {$wpdb->prefix}storeengine_orders_meta WHERE meta_key = '_freemius_payment_id' AND meta_value = %s LIMIT 1",
-			$payment_id
-		) );
 	}
 
 	/**
@@ -390,8 +382,10 @@ final class Reconciler {
 		$expires = $record->license_expiration ? $record->license_expiration : null;
 		$license->set_expires_at( $expires );
 
-		if ( null !== $record->license_quota ) {
-			$license->set_activation_limit( (int) $record->license_quota );
+		// Freemius: a null quota is unlimited — StoreEngine's 0. Only trust
+		// it when the license itself was fetched (its key is staged).
+		if ( null !== $record->license_quota || ! empty( $record->license_key ) ) {
+			$license->set_activation_limit( null === $record->license_quota ? 0 : (int) $record->license_quota );
 		}
 
 		$ended  = in_array( self::target_status( $record ), [ 'cancelled', 'expired' ], true ) && $record->fs_subscription_id;

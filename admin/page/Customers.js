@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { __, sprintf } from '@wordpress/i18n';
-import { get_route_path } from '@Utils/helper';
 import { Button, Card, Checkbox, Input, Select, Table, THead, TH, TR, TD, cx } from '@Components/ui';
 import { api, errorMessage } from './api';
 import {
@@ -24,6 +23,7 @@ const Customers = ( { status, refresh } ) => {
 		fs_plan_id: '',
 		billing_cycle: '',
 		mapped: '',
+		key_reissued: new URLSearchParams( window.location.search ).get( 'key_reissued' ) ? '1' : '',
 		apply_state: '',
 		search: '',
 	} );
@@ -207,7 +207,7 @@ const Customers = ( { status, refresh } ) => {
 
 			<Card className="p-0">
 				{ /* Filters */ }
-				<div className="grid grid-cols-1 gap-3 border-b border-se-border p-4 md:grid-cols-2 xl:grid-cols-5">
+				<div className="grid grid-cols-1 gap-3 border-b border-se-border p-4 md:grid-cols-3 xl:grid-cols-6">
 					<Input
 						type="search"
 						value={ search }
@@ -251,6 +251,14 @@ const Customers = ( { status, refresh } ) => {
 						options={ Object.keys( APPLY_META ).map( ( k ) => ( { value: k, label: APPLY_META[ k ].label } ) ) }
 						value={ filters.apply_state }
 						onChange={ ( v ) => setFilter( 'apply_state', v ) }
+					/>
+					<Select
+						isClearable
+						isSearchable={ false }
+						placeholder={ __( 'Any license key', 'storeengine-freemius-connector' ) }
+						options={ [ { value: '1', label: __( 'New key issued (bundle)', 'storeengine-freemius-connector' ) } ] }
+						value={ filters.key_reissued }
+						onChange={ ( v ) => setFilter( 'key_reissued', v ) }
 					/>
 				</div>
 
@@ -420,7 +428,7 @@ const Customers = ( { status, refresh } ) => {
 										{ r.se_subscription_id && (
 											<a
 												className="text-se-primary hover:underline"
-												href={ get_route_path( { page: 'storeengine-subscriptions', id: r.se_subscription_id, action: 'edit' } ) }
+												href={ ( window.sefcData?.subscriptionUrl || '' ) + r.se_subscription_id }
 											>
 												{ sprintf(
 													/* translators: %d: subscription id. */
@@ -439,6 +447,14 @@ const Customers = ( { status, refresh } ) => {
 											</span>
 										) }
 									</div>
+									{ r.key_reissued && (
+										<div
+											className="mt-1 w-fit rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700"
+											title={ __( 'This product was part of a Freemius bundle that used one key for every product. StoreEngine needs one key per product, so this license has a new key (under the bundle license). Tell the customer — the new key is in the CSV export.', 'storeengine-freemius-connector' ) }
+										>
+											{ __( 'New key (bundle)', 'storeengine-freemius-connector' ) }
+										</div>
+									) }
 									{ r.apply_error && 'applied' !== r.apply_state && (
 										<div className="mt-1 max-w-[220px] text-[11px] text-se-subtitle">{ r.apply_error }</div>
 									) }

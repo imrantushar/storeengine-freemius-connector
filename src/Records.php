@@ -31,6 +31,29 @@ final class Records {
 
 	const APPLY_STATES = [ 'pending', 'applied', 'skipped', 'error' ];
 
+	/**
+	 * Licenses Freemius issues without a pricing (e.g. the per-product
+	 * licenses of a bundle) are mapped per plan: their pricing key is this
+	 * offset + the plan id, so they get their own row on the Map page.
+	 */
+	const PLAN_KEY_OFFSET = 9000000000000000;
+
+	public static function plan_key( int $fs_plan_id ): int {
+		return self::PLAN_KEY_OFFSET + $fs_plan_id;
+	}
+
+	public static function is_plan_key( $fs_pricing_id ): bool {
+		return (int) $fs_pricing_id >= self::PLAN_KEY_OFFSET;
+	}
+
+	public static function plan_title( int $fs_plan_id ): string {
+		global $wpdb;
+		$table = Database::plans_table();
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		return (string) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(plan_title) FROM {$table} WHERE fs_plan_id = %d", $fs_plan_id ) );
+	}
+
 	public static function now(): string {
 		return gmdate( 'Y-m-d H:i:s' );
 	}
@@ -204,6 +227,7 @@ final class Records {
 			'license_quota'      => isset( $lic->quota ) ? (int) $lic->quota : null,
 			'license_activated'  => isset( $lic->activated ) ? (int) $lic->activated : null,
 			'license_cancelled'  => ! empty( $lic->is_cancelled ) ? 1 : 0,
+			'license_key'        => ! empty( $lic->secret_key ) ? (string) $lic->secret_key : null,
 		];
 
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
@@ -222,15 +246,17 @@ final class Records {
 
 		$user    = ! empty( $lic->user_id ) ? self::get_user( (int) $lic->user_id ) : null;
 		$pricing = ! empty( $lic->pricing_id ) ? self::get_pricing( (int) $lic->pricing_id ) : null;
+		// No pricing (bundle's per-product license): key it by plan.
+		$pricing_key = ! empty( $lic->pricing_id ) ? (int) $lic->pricing_id : ( ! empty( $lic->plan_id ) ? self::plan_key( (int) $lic->plan_id ) : null );
 
 		self::save_row( null, array_merge( $license_fields, [
 			'fs_product_id'     => $fs_product_id,
 			'fs_user_id'        => ! empty( $lic->user_id ) ? (int) $lic->user_id : null,
 			'fs_plan_id'        => ! empty( $lic->plan_id ) ? (int) $lic->plan_id : null,
-			'fs_pricing_id'     => ! empty( $lic->pricing_id ) ? (int) $lic->pricing_id : null,
+			'fs_pricing_id'     => $pricing_key,
 			// License-only: lifetime when it never expires, otherwise annual.
 			'billing_cycle'     => empty( $lic->expiration ) ? 0 : 12,
-			'plan_name'         => $pricing ? $pricing->plan_title : '',
+			'plan_name'         => $pricing ? $pricing->plan_title : ( ! empty( $lic->plan_id ) ? self::plan_title( (int) $lic->plan_id ) : '' ),
 			'licenses'          => $pricing ? $pricing->licenses : null,
 			'email'             => $user ? $user->email : '',
 			'first_name'        => $user ? $user->first_name : '',
@@ -372,6 +398,12 @@ final class Records {
 		} elseif ( 'no' === ( $f['mapped'] ?? '' ) ) {
 			$w[] = 'r.price_id IS NULL';
 		}
+		if ( ! empty( $f['key_reissued'] ) ) {
+			$w[] = 'r.key_reissued = 1';
+		}
+		if ( ! empty( $f['review'] ) && in_array( $f['review'], [ 'new', 'exists', 'linked' ], true ) ) {
+			$w[] = $wpdb->prepare( 'r.review = %s', (string) $f['review'] );
+		}
 		if ( ! empty( $f['fs_product_id'] ) ) {
 			$w[] = $wpdb->prepare( 'r.fs_product_id = %d', (int) $f['fs_product_id'] );
 		}
@@ -457,13 +489,15 @@ final class Records {
 
 	public static function to_public( object $r ): array {
 		$out = (array) $r;
-		unset( $out['raw'] );
+		unset( $out['raw'], $out['license_key'] );
 
 		foreach ( [ 'id', 'fs_product_id', 'fs_user_id', 'fs_subscription_id', 'fs_license_id', 'fs_plan_id', 'fs_pricing_id', 'billing_cycle', 'licenses', 'failed_payments', 'license_quota', 'license_activated', 'user_id', 'product_id', 'price_id', 'se_subscription_id', 'se_license_id' ] as $k ) {
 			$out[ $k ] = null === $out[ $k ] ? null : (int) $out[ $k ];
 		}
 		$out['amount']            = null === $out['amount'] ? null : (float) $out['amount'];
 		$out['license_cancelled'] = (bool) $out['license_cancelled'];
+		$out['key_reissued']      = ! empty( $out['key_reissued'] );
+		$out['bundled_license']   = self::is_plan_key( $out['fs_pricing_id'] );
 		$out['marketing_allowed'] = null === $out['marketing_allowed'] ? null : (bool) $out['marketing_allowed'];
 
 		return $out;

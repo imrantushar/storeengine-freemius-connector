@@ -9,6 +9,8 @@ const STAGES = [
 	[ 'users', __( 'Customers', 'storeengine-freemius-connector' ) ],
 	[ 'subscriptions', __( 'Subscriptions', 'storeengine-freemius-connector' ) ],
 	[ 'licenses', __( 'Licenses', 'storeengine-freemius-connector' ) ],
+	[ 'payments', __( 'Payments', 'storeengine-freemius-connector' ) ],
+	[ 'refunds', __( 'Refunds', 'storeengine-freemius-connector' ) ],
 ];
 
 const Fetch = ( { status, refresh, goTo } ) => {
@@ -48,7 +50,7 @@ const Fetch = ( { status, refresh, goTo } ) => {
 				<SectionHeader
 					title={ __( 'Fetch from Freemius', 'storeengine-freemius-connector' ) }
 					description={ __(
-						'Copies plans, customers, subscriptions (including cancelled ones) and licenses into StoreEngine’s staging tables. Nothing is created in your store yet, and running it again refreshes the data.',
+						'Copies plans, customers, subscriptions (including cancelled ones), licenses, payments and refunds into staging tables. Nothing is created in your store yet, and running it again refreshes the data. When it finishes, the connector checks what is new.',
 						'storeengine-freemius-connector'
 					) }
 					actions={
@@ -83,7 +85,7 @@ const Fetch = ( { status, refresh, goTo } ) => {
 					{ error || fetch.error }
 				</InlineNotice>
 
-				<ol className="m-0 mt-4 grid list-none grid-cols-1 gap-3 p-0 sm:grid-cols-2 lg:grid-cols-4">
+				<ol className="m-0 mt-4 grid list-none grid-cols-1 gap-3 p-0 sm:grid-cols-3 xl:grid-cols-6">
 					{ STAGES.map( ( [ key, label ], i ) => {
 						const done = fetch.finished_at && ! fetch.running ? true : fetch.running && i < stageIndex;
 						const current = fetch.running && i === stageIndex;
@@ -136,7 +138,7 @@ const Fetch = ( { status, refresh, goTo } ) => {
 								<Button preset="outline" onClick={ () => goTo( 'customers' ) }>
 									{ __( 'View customers', 'storeengine-freemius-connector' ) }
 								</Button>
-								<Button onClick={ () => goTo( 'map' ) }>
+								<Button preset={ status.unmapped > 0 ? 'primary' : 'outline' } onClick={ () => goTo( 'map' ) }>
 									{ status.unmapped > 0
 										? sprintf(
 												/* translators: %d: number of unmapped purchases. */
@@ -145,6 +147,11 @@ const Fetch = ( { status, refresh, goTo } ) => {
 										  )
 										: __( 'Review plan map', 'storeengine-freemius-connector' ) }
 								</Button>
+								{ ! status.unmapped && (
+									<Button onClick={ () => goTo( 'review' ) }>
+										{ __( 'Review & import', 'storeengine-freemius-connector' ) }
+									</Button>
+								) }
 							</>
 						}
 					/>

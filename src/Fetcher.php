@@ -11,7 +11,8 @@ if ( ! defined( 'ABSPATH' ) ) {
  * tables. Runs as a chain of Action Scheduler actions so large stores never
  * hit a PHP timeout; the admin page polls `state()` for progress.
  *
- * Stages per product: plans (+ pricing) → users → subscriptions → licenses.
+ * Stages per product: plans (+ pricing) → users → subscriptions → licenses
+ * → payments → refunds.
  * Every write is an upsert keyed by the Freemius id, so a re-run refreshes.
  */
 final class Fetcher {
@@ -19,7 +20,7 @@ final class Fetcher {
 	const HOOK   = 'storeengine_freemius_connector/fetch_step';
 	const GROUP  = 'storeengine-freemius-connector';
 	const OPTION = 'storeengine_freemius_connector_fetch';
-	const STAGES = [ 'plans', 'users', 'subscriptions', 'licenses' ];
+	const STAGES = [ 'plans', 'users', 'subscriptions', 'licenses', 'payments', 'refunds' ];
 
 	/** Pages handled per action before handing over to the next one. */
 	const PAGES_PER_STEP = 4;
@@ -53,6 +54,7 @@ final class Fetcher {
 		}
 
 		self::cancel();
+		Reviewer::invalidate();
 
 		$state = [
 			'running'       => true,
@@ -84,11 +86,16 @@ final class Fetcher {
 
 	private static function enqueue(): void {
 		if ( function_exists( 'as_enqueue_async_action' ) ) {
-			as_enqueue_async_action( self::HOOK, [], self::GROUP );
+			Jobs::enqueue( self::HOOK );
 		}
 	}
 
+	/** One chunk; skipped when another request is already running one. */
 	public static function step(): void {
+		Jobs::with_lock( 'fetch', [ __CLASS__, 'run_step' ] );
+	}
+
+	public static function run_step(): void {
 		$state = self::state();
 		if ( ! $state['running'] ) {
 			return;
@@ -163,15 +170,22 @@ final class Fetcher {
 				}
 				foreach ( (array) ( $pricing->pricing ?? [] ) as $price ) {
 					Records::upsert_pricing( $product_id, $plan, $price );
-					++$state['counts']['plans'];
+					$state['counts']['plans'] = ( $state['counts']['plans'] ?? 0 ) + 1;
 				}
 			}
 
 			return true;
 		}
 
-		$query = 'subscriptions' === $state['stage'] ? [ 'extended' => 'true' ] : [];
-		$items = $client->page( $product_id, $state['stage'], (int) $state['offset'], $query );
+		$resource = 'refunds' === $state['stage'] ? 'payments' : $state['stage'];
+		$query    = [];
+		if ( in_array( $state['stage'], [ 'subscriptions', 'payments', 'refunds' ], true ) ) {
+			$query['extended'] = 'true';
+		}
+		if ( 'refunds' === $state['stage'] ) {
+			$query['filter'] = 'refunds';
+		}
+		$items = $client->page( $product_id, $resource, (int) $state['offset'], $query );
 		if ( is_wp_error( $items ) ) {
 			return $items;
 		}
@@ -187,8 +201,12 @@ final class Fetcher {
 				case 'licenses':
 					Records::upsert_license( $product_id, $item );
 					break;
+				case 'payments':
+				case 'refunds':
+					Payments::upsert( $product_id, $item );
+					break;
 			}
-			++$state['counts'][ $state['stage'] ];
+			$state['counts'][ $state['stage'] ] = ( $state['counts'][ $state['stage'] ] ?? 0 ) + 1;
 		}
 
 		$state['offset'] += FreemiusClient::PAGE_SIZE;

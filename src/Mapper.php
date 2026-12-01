@@ -35,6 +35,9 @@ final class Mapper {
 				SUM(r.status = 'cancelled') AS cancelled,
 				SUM(r.status = 'expired') AS expired,
 				MAX(p.licenses) AS licenses,
+				MAX(p.id) AS has_pricing,
+				MAX(r.license_quota) AS license_quota,
+				SUM(r.license_quota IS NULL AND r.fs_license_id IS NOT NULL) AS unlimited_licenses,
 				MAX(p.monthly_price) AS monthly_price,
 				MAX(p.annual_price) AS annual_price,
 				MAX(p.lifetime_price) AS lifetime_price,
@@ -45,12 +48,68 @@ final class Mapper {
 			LEFT JOIN {$map} m ON m.fs_pricing_id = r.fs_pricing_id AND m.billing_cycle = r.billing_cycle
 			WHERE r.fs_pricing_id IS NOT NULL AND r.status <> 'replaced'
 			GROUP BY r.fs_product_id, r.fs_plan_id, r.fs_pricing_id, r.billing_cycle
-			ORDER BY plan_name, licenses, r.billing_cycle
+			ORDER BY r.fs_product_id, plan_name, licenses, r.billing_cycle
 		" );
+
+		// Packages that only appear in payment history (e.g. a license later
+		// upgraded to another plan) must be mappable too, or those payments
+		// can never be imported.
+		$payments = Database::payments_table();
+		$pay      = $wpdb->get_results( "SELECT fs_product_id, fs_plan_id, fs_pricing_id, billing_cycle, COUNT(*) AS n, MAX(currency) AS currency
+			FROM {$payments} WHERE type = 'payment' AND fs_pricing_id IS NOT NULL
+			GROUP BY fs_product_id, fs_plan_id, fs_pricing_id, billing_cycle" );
+		$index = [];
+		foreach ( (array) $rows as $i => $row ) {
+			$index[ $row->fs_pricing_id . ':' . $row->billing_cycle ] = $i;
+		}
+		foreach ( (array) $pay as $pc ) {
+			$key = $pc->fs_pricing_id . ':' . $pc->billing_cycle;
+			if ( isset( $index[ $key ] ) ) {
+				$rows[ $index[ $key ] ]->payments = (int) $pc->n;
+				continue;
+			}
+			$pricing = Records::get_pricing( (int) $pc->fs_pricing_id );
+			$mapped  = $wpdb->get_row( $wpdb->prepare( "SELECT product_id, price_id FROM {$map} WHERE fs_pricing_id = %d AND billing_cycle = %d", $pc->fs_pricing_id, $pc->billing_cycle ) );
+			$rows[]  = (object) [
+				'fs_product_id'      => $pc->fs_product_id,
+				'fs_plan_id'         => $pc->fs_plan_id,
+				'fs_pricing_id'      => $pc->fs_pricing_id,
+				'billing_cycle'      => $pc->billing_cycle,
+				'plan_name'          => $pricing ? $pricing->plan_title : (string) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(plan_name) FROM {$records} WHERE fs_plan_id = %d", $pc->fs_plan_id ) ),
+				'currency'           => $pc->currency,
+				'total'              => 0,
+				'live'               => 0,
+				'cancelled'          => 0,
+				'expired'            => 0,
+				'licenses'           => $pricing ? $pricing->licenses : null,
+				'has_pricing'        => $pricing ? 1 : null,
+				'license_quota'      => null,
+				'unlimited_licenses' => 0,
+				'monthly_price'      => $pricing ? $pricing->monthly_price : null,
+				'annual_price'       => $pricing ? $pricing->annual_price : null,
+				'lifetime_price'     => $pricing ? $pricing->lifetime_price : null,
+				'product_id'         => $mapped ? $mapped->product_id : null,
+				'price_id'           => $mapped ? $mapped->price_id : null,
+				'payments'           => (int) $pc->n,
+				'payments_only'      => true,
+			];
+		}
+		usort( $rows, static fn( $a, $b ) => [ (int) $a->fs_product_id, (string) $a->plan_name, (int) $a->licenses, (int) $a->billing_cycle ] <=> [ (int) $b->fs_product_id, (string) $b->plan_name, (int) $b->licenses, (int) $b->billing_cycle ] );
 		// phpcs:enable
+
+		$titles = [];
+		foreach ( (array) Settings::get_value( 'products' ) as $product ) {
+			$titles[ (int) ( $product['id'] ?? 0 ) ] = (string) ( $product['title'] ?? '' );
+		}
 
 		$out = [];
 		foreach ( (array) $rows as $row ) {
+			// Plan or pricing deleted in Freemius: take the site limit from the
+			// customers' licenses (null quota = unlimited).
+			$licenses = $row->has_pricing
+				? ( null === $row->licenses ? null : (int) $row->licenses )
+				: ( (int) $row->unlimited_licenses > 0 || null === $row->license_quota ? null : (int) $row->license_quota );
+
 			$cycle  = (int) $row->billing_cycle;
 			$amount = 1 === $cycle ? $row->monthly_price : ( 12 === $cycle ? $row->annual_price : $row->lifetime_price );
 
@@ -72,10 +131,16 @@ final class Mapper {
 				'fs_pricing_id' => (int) $row->fs_pricing_id,
 				'billing_cycle' => $cycle,
 				'plan_name'     => (string) $row->plan_name,
-				'licenses'      => null === $row->licenses ? null : (int) $row->licenses,
+				// No Freemius pricing at all (a bundle's per-product license) vs. a deleted pricing.
+				'plan_only'     => Records::is_plan_key( $row->fs_pricing_id ),
+				'plan_deleted'  => ! $row->has_pricing && ! Records::is_plan_key( $row->fs_pricing_id ),
+				'product_title' => $titles[ (int) $row->fs_product_id ] ?? '',
+				'licenses'      => $licenses,
 				'fs_amount'     => null === $amount ? null : (float) $amount,
 				'currency'      => (string) $row->currency,
 				'total'         => (int) $row->total,
+				'payments'      => (int) ( $row->payments ?? 0 ),
+				'payments_only' => ! empty( $row->payments_only ),
 				'live'          => (int) $row->live,
 				'cancelled'     => (int) $row->cancelled,
 				'expired'       => (int) $row->expired,
@@ -145,15 +210,25 @@ final class Mapper {
 			++$saved;
 		}
 
+		if ( $saved ) {
+			Payments::apply_mapping_all();
+		}
+
 		return $saved;
 	}
 
 	/**
-	 * Suggest a price on `$product_id` for each map row of a Freemius plan
-	 * (or for the given rows). Scoring: billing interval must match; then
-	 * same activation limit and same amount win.
+	 * Suggest a price on `$product_id` for each map row of a Freemius plan.
 	 *
-	 * @return array [{key, product_id, price_id, price_name, score}]
+	 * A price must have the same billing interval. Evidence on top of that:
+	 * same site limit (+4), the Freemius plan's name in the price name (+3),
+	 * same amount (+2). A suggestion is only "confident" — and only then
+	 * filled in automatically — when one price wins outright and it matches
+	 * the site limit plus either the amount or the plan name. Otherwise the
+	 * admin has to choose: a wrong silent guess would put customers on the
+	 * wrong price.
+	 *
+	 * @return array [{key, product_id, price_id, price_name, score, confident}]
 	 */
 	public static function suggest( int $product_id, ?int $fs_plan_id = null ): array {
 		$product = Helper::get_product( $product_id );
@@ -171,60 +246,86 @@ final class Mapper {
 
 			$best       = null;
 			$best_score = -1;
+			$best_bits  = [];
+			$ties       = 0;
 
 			foreach ( $prices as $price ) {
-				$score = self::score( $row, $price );
+				[ $score, $bits ] = self::score( $row, $price );
 				if ( $score > $best_score ) {
 					$best_score = $score;
 					$best       = $price;
+					$best_bits  = $bits;
+					$ties       = 0;
+				} elseif ( $score === $best_score && $score >= 0 ) {
+					++$ties;
 				}
 			}
 
-			if ( $best && $best_score >= 0 ) {
-				$out[] = [
-					'key'        => $row['key'],
-					'product_id' => $product_id,
-					'price_id'   => $best->get_id(),
-					'price_name' => self::price_label( $best ),
-					'score'      => $best_score,
-				];
+			if ( ! $best || $best_score < 0 ) {
+				continue;
 			}
+
+			$confident = 0 === $ties && ! empty( $best_bits['limit'] ) && ( ! empty( $best_bits['amount'] ) || ! empty( $best_bits['name'] ) );
+
+			$out[] = [
+				'key'        => $row['key'],
+				'product_id' => $product_id,
+				'price_id'   => $best->get_id(),
+				'price_name' => self::price_label( $best ),
+				'score'      => $best_score,
+				'confident'  => $confident,
+			];
 		}
 
 		return $out;
 	}
 
-	/** -1 = incompatible billing interval. */
-	private static function score( array $row, Price $price ): int {
+	private static function normalize( string $text ): string {
+		return (string) preg_replace( '/[^a-z0-9]+/', '', strtolower( $text ) );
+	}
+
+	/**
+	 * @return array{0:int,1:array} Score (-1 = incompatible interval) and which signals matched.
+	 */
+	private static function score( array $row, Price $price ): array {
 		$cycle = (int) $row['billing_cycle'];
 
 		if ( 0 === $cycle ) {
 			if ( 'subscription' === $price->get_type() ) {
-				return -1;
+				return [ -1, [] ];
 			}
 		} else {
 			if ( 'subscription' !== $price->get_type() ) {
-				return -1;
+				return [ -1, [] ];
 			}
 			$months = 'year' === $price->get_payment_duration_type() ? 12 * $price->get_payment_duration() : ( 'month' === $price->get_payment_duration_type() ? $price->get_payment_duration() : 0 );
 			if ( $months !== $cycle ) {
-				return -1;
+				return [ -1, [] ];
 			}
 		}
 
 		$score = 1;
+		$bits  = [];
 
 		$limit    = $price->get_enable_license_activation_limit() ? $price->get_license_activation_limit() : 0;
 		$licenses = (int) ( $row['licenses'] ?? 0 );
 		if ( $limit === $licenses ) {
-			$score += 4;
+			$score        += 4;
+			$bits['limit'] = true;
+		}
+
+		$plan = self::normalize( (string) $row['plan_name'] );
+		if ( strlen( $plan ) >= 3 && false !== strpos( self::normalize( $price->get_name() ), $plan ) ) {
+			$score       += 3;
+			$bits['name'] = true;
 		}
 
 		if ( null !== $row['fs_amount'] && abs( (float) $row['fs_amount'] - $price->get_price() ) < 0.01 ) {
-			$score += 2;
+			$score         += 2;
+			$bits['amount'] = true;
 		}
 
-		return $score;
+		return [ $score, $bits ];
 	}
 
 	public static function price_label( Price $price ): string {

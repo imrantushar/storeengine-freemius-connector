@@ -1,7 +1,6 @@
 <?php
 /**
- * Admin bundle: registers the Freemius Connector page into StoreEngine's
- * admin app (the `storeengine.admin.pages` JS filter), like StoreEngine Pro.
+ * Admin app for the connector's own top-level page.
  *
  * @package StoreEngineFreemiusConnector
  */
@@ -21,9 +20,7 @@ final class Assets {
 	}
 
 	public static function enqueue( string $hook ): void {
-		// Every StoreEngine admin screen: the admin app routes between pages on
-		// the client, so the page has to be registered wherever the app loads.
-		if ( ! defined( 'STOREENGINE_PLUGIN_SLUG' ) || false === strpos( $hook, '_page_' . STOREENGINE_PLUGIN_SLUG ) ) {
+		if ( 'toplevel_page_' . Connector::PAGE_SLUG !== $hook ) {
 			return;
 		}
 
@@ -37,16 +34,18 @@ final class Assets {
 		}
 
 		if ( is_file( $dir . 'admin.css' ) ) {
-			wp_enqueue_style( self::HANDLE, $url . 'admin.css', [], (string) filemtime( $dir . 'admin.css' ) );
+			wp_enqueue_style( self::HANDLE, $url . 'admin.css', [ 'wp-components' ], (string) filemtime( $dir . 'admin.css' ) );
 		}
 
-		wp_enqueue_script(
-			self::HANDLE,
-			$url . 'admin.js',
-			array_merge( $asset['dependencies'] ?? [], [ 'storeengine-admin-scripts' ] ),
-			$asset['version'] ?? SE_FREEMIUS_CONNECTOR_VERSION,
-			true
-		);
+		wp_enqueue_script( self::HANDLE, $url . 'admin.js', $asset['dependencies'] ?? [], $asset['version'] ?? SE_FREEMIUS_CONNECTOR_VERSION, true );
 		wp_set_script_translations( self::HANDLE, 'storeengine-freemius-connector', SE_FREEMIUS_CONNECTOR_DIR . 'languages' );
+
+		wp_localize_script( self::HANDLE, 'sefcData', [
+			'pageUrl'         => Connector::page_url(),
+			'subscriptionUrl' => admin_url( 'admin.php?page=storeengine-subscriptions&action=edit&id=' ),
+			'orderUrl'        => admin_url( 'admin.php?page=storeengine-orders&action=edit&id=' ),
+			'licensesUrl'     => admin_url( 'admin.php?page=storeengine-manage-licenses' ),
+			'version'         => SE_FREEMIUS_CONNECTOR_VERSION,
+		] );
 	}
 }
