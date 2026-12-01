@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { __, sprintf } from '@wordpress/i18n';
-import { get_route_path } from '@Utils/helper';
 import { Button, Card, Checkbox, Input, Select, Table, THead, TH, TR, TD, cx } from '@Components/ui';
 import { api, errorMessage } from './api';
 import {
@@ -420,7 +419,7 @@ const Customers = ( { status, refresh } ) => {
 										{ r.se_subscription_id && (
 											<a
 												className="text-se-primary hover:underline"
-												href={ get_route_path( { page: 'storeengine-subscriptions', id: r.se_subscription_id, action: 'edit' } ) }
+												href={ ( window.sefcData?.subscriptionUrl || '' ) + r.se_subscription_id }
 											>
 												{ sprintf(
 													/* translators: %d: subscription id. */

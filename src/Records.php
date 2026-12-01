@@ -204,6 +204,7 @@ final class Records {
 			'license_quota'      => isset( $lic->quota ) ? (int) $lic->quota : null,
 			'license_activated'  => isset( $lic->activated ) ? (int) $lic->activated : null,
 			'license_cancelled'  => ! empty( $lic->is_cancelled ) ? 1 : 0,
+			'license_key'        => ! empty( $lic->secret_key ) ? (string) $lic->secret_key : null,
 		];
 
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
@@ -372,6 +373,9 @@ final class Records {
 		} elseif ( 'no' === ( $f['mapped'] ?? '' ) ) {
 			$w[] = 'r.price_id IS NULL';
 		}
+		if ( ! empty( $f['review'] ) && in_array( $f['review'], [ 'new', 'exists', 'linked' ], true ) ) {
+			$w[] = $wpdb->prepare( 'r.review = %s', (string) $f['review'] );
+		}
 		if ( ! empty( $f['fs_product_id'] ) ) {
 			$w[] = $wpdb->prepare( 'r.fs_product_id = %d', (int) $f['fs_product_id'] );
 		}
@@ -457,7 +461,7 @@ final class Records {
 
 	public static function to_public( object $r ): array {
 		$out = (array) $r;
-		unset( $out['raw'] );
+		unset( $out['raw'], $out['license_key'] );
 
 		foreach ( [ 'id', 'fs_product_id', 'fs_user_id', 'fs_subscription_id', 'fs_license_id', 'fs_plan_id', 'fs_pricing_id', 'billing_cycle', 'licenses', 'failed_payments', 'license_quota', 'license_activated', 'user_id', 'product_id', 'price_id', 'se_subscription_id', 'se_license_id' ] as $k ) {
 			$out[ $k ] = null === $out[ $k ] ? null : (int) $out[ $k ];

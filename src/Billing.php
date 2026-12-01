@@ -113,6 +113,40 @@ final class Billing {
 		}
 	}
 
+	/**
+	 * quietly() plus no order status-transition hooks: importing order
+	 * history must not fire paid-order side effects (conversion tracking,
+	 * license minting, access grants, "order completed" mails). Same approach
+	 * as StoreEngine Pro's POS importer.
+	 *
+	 * @template T
+	 * @param callable():T $callback
+	 * @return T
+	 */
+	public static function silenced( callable $callback ) {
+		global $wp_filter;
+		$saved = [];
+		foreach ( array_keys( (array) $wp_filter ) as $hook ) {
+			$hook = (string) $hook;
+			if (
+				0 === strpos( $hook, 'storeengine/order_status_' )
+				|| 0 === strpos( $hook, 'storeengine/order/status_' )
+				|| in_array( $hook, [ 'storeengine/order/payment_status_changed', 'storeengine/order_payment_status_changed', 'storeengine/payment_complete' ], true )
+			) {
+				$saved[ $hook ] = $wp_filter[ $hook ];
+				unset( $wp_filter[ $hook ] );
+			}
+		}
+
+		try {
+			return self::quietly( $callback );
+		} finally {
+			foreach ( $saved as $hook => $callbacks ) {
+				$wp_filter[ $hook ] = $callbacks; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+			}
+		}
+	}
+
 	public static function find_subscription( int $se_subscription_id ): ?Subscription {
 		if ( ! $se_subscription_id ) {
 			return null;

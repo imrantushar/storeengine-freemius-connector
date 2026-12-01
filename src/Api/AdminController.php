@@ -6,6 +6,11 @@ use StoreEngine\Utils\Helper;
 use StoreEngineFreemiusConnector\Applier;
 use StoreEngineFreemiusConnector\Campaigns;
 use StoreEngineFreemiusConnector\Fetcher;
+use StoreEngineFreemiusConnector\Importer;
+use StoreEngineFreemiusConnector\Jobs;
+use StoreEngineFreemiusConnector\Payments;
+use StoreEngineFreemiusConnector\Reviewer;
+use StoreEngineFreemiusConnector\AffiliateImport;
 use StoreEngineFreemiusConnector\FreemiusClient;
 use StoreEngineFreemiusConnector\Mapper;
 use StoreEngineFreemiusConnector\Reconciler;
@@ -51,6 +56,7 @@ final class AdminController {
 		self::route( '/settings', WP_REST_Server::CREATABLE, [ __CLASS__, 'save_settings' ] );
 		self::route( '/test', WP_REST_Server::CREATABLE, [ __CLASS__, 'test_connection' ] );
 		self::route( '/status', WP_REST_Server::READABLE, [ __CLASS__, 'status' ] );
+		self::route( '/tick', WP_REST_Server::CREATABLE, [ __CLASS__, 'tick' ] );
 
 		self::route( '/fetch', WP_REST_Server::CREATABLE, [ __CLASS__, 'start_fetch' ] );
 		self::route( '/fetch/cancel', WP_REST_Server::CREATABLE, [ __CLASS__, 'cancel_fetch' ] );
@@ -60,6 +66,14 @@ final class AdminController {
 		self::route( '/map/suggest', WP_REST_Server::READABLE, [ __CLASS__, 'suggest_map' ] );
 		self::route( '/products', WP_REST_Server::READABLE, [ __CLASS__, 'search_products' ] );
 		self::route( '/products/(?P<id>\d+)/prices', WP_REST_Server::READABLE, [ __CLASS__, 'product_prices' ] );
+
+		self::route( '/review', WP_REST_Server::CREATABLE, [ __CLASS__, 'start_review' ] );
+		self::route( '/review/items', WP_REST_Server::READABLE, [ __CLASS__, 'review_items' ] );
+		self::route( '/import', WP_REST_Server::CREATABLE, [ __CLASS__, 'start_import' ] );
+		self::route( '/import/cancel', WP_REST_Server::CREATABLE, [ __CLASS__, 'cancel_import' ] );
+
+		self::route( '/affiliates/upload', WP_REST_Server::CREATABLE, [ __CLASS__, 'affiliates_upload' ] );
+		self::route( '/affiliates/import', WP_REST_Server::CREATABLE, [ __CLASS__, 'affiliates_import' ] );
 
 		self::route( '/records', WP_REST_Server::READABLE, [ __CLASS__, 'get_records' ] );
 		self::route( '/records/apply', WP_REST_Server::CREATABLE, [ __CLASS__, 'apply_records' ] );
@@ -78,13 +92,32 @@ final class AdminController {
 		return rest_ensure_response( Settings::update( (array) $request->get_json_params() ) );
 	}
 
+	/**
+	 * Store keys: list the store's products (remembered for the product
+	 * picker). Then check each selected product is readable.
+	 */
 	public static function test_connection() {
-		if ( ! Settings::is_connected() ) {
-			return new WP_Error( 'freemius_not_connected', __( 'Add your Freemius product ID and API token first.', 'storeengine-freemius-connector' ), [ 'status' => 400 ] );
+		if ( ! Settings::has_credentials() ) {
+			return new WP_Error( 'freemius_not_connected', __( 'Add your Freemius store ID, public key and secret key first.', 'storeengine-freemius-connector' ), [ 'status' => 400 ] );
 		}
 
 		$client   = new FreemiusClient();
 		$products = [];
+
+		if ( $client->uses_store_scope() ) {
+			$list = $client->store_products();
+			if ( is_wp_error( $list ) ) {
+				return new WP_Error( $list->get_error_code(), sprintf(
+					/* translators: %s: error. */
+					__( 'Could not read the store’s products: %s', 'storeengine-freemius-connector' ),
+					$list->get_error_message()
+				), [ 'status' => 400 ] );
+			}
+			Settings::set_products( $list );
+			$products = array_map( static fn( $p ) => [ 'id' => $p['id'], 'title' => $p['title'] ?? '' ], $list );
+		}
+
+		$checked = [];
 		foreach ( Settings::product_ids() as $id ) {
 			$product = $client->product( $id );
 			if ( is_wp_error( $product ) ) {
@@ -95,17 +128,40 @@ final class AdminController {
 					$product->get_error_message()
 				), [ 'status' => 400 ] );
 			}
-			$products[] = [
+			$checked[] = [
 				'id'    => $id,
 				'title' => (string) ( $product->title ?? $product->slug ?? $id ),
 			];
 		}
 
-		return rest_ensure_response( [ 'ok' => true, 'products' => $products ] );
+		return rest_ensure_response( [
+			'ok'       => true,
+			'scope'    => $client->uses_store_scope() ? 'store' : 'product',
+			'products' => $products,
+			'checked'  => $checked,
+			'settings' => Settings::to_public(),
+		] );
+	}
+
+	/**
+	 * Run one chunk of the job in progress, then report status. The admin
+	 * page calls this while it is open, so progress never depends on the
+	 * site's WP-Cron / loopback requests.
+	 */
+	public static function tick() {
+		$ran = Jobs::tick();
+		$res = self::status();
+		$res->data['ticked'] = $ran;
+
+		return $res;
 	}
 
 	public static function status() {
 		return rest_ensure_response( [
+			'review'           => Reviewer::state(),
+			'summary'          => Reviewer::summary(),
+			'import'           => Importer::state(),
+			'affiliates'       => AffiliateImport::available(),
 			'fetch'            => Fetcher::state(),
 			'apply'            => Applier::public_state(),
 			'counts'           => Records::status_counts( [] ),
@@ -131,6 +187,84 @@ final class AdminController {
 		Fetcher::cancel();
 
 		return rest_ensure_response( Fetcher::state() );
+	}
+
+	/* ---------------- Review & import ---------------- */
+
+	public static function start_review() {
+		if ( Fetcher::state()['running'] ) {
+			return new WP_Error( 'freemius_fetch_running', __( 'Wait for the fetch to finish.', 'storeengine-freemius-connector' ), [ 'status' => 409 ] );
+		}
+
+		return rest_ensure_response( Reviewer::start() );
+	}
+
+	/** Drill-down list behind a review count. */
+	public static function review_items( WP_REST_Request $request ) {
+		$kind     = sanitize_key( (string) $request->get_param( 'kind' ) );
+		$review   = sanitize_key( (string) $request->get_param( 'review' ) );
+		$page     = max( 1, absint( $request->get_param( 'page' ) ) );
+		$per_page = min( 100, max( 5, absint( $request->get_param( 'per_page' ) ?: 20 ) ) );
+
+		switch ( $kind ) {
+			case 'customers':
+				return rest_ensure_response( Reviewer::users( $review, $page, $per_page ) );
+			case 'payments':
+			case 'refunds':
+				return rest_ensure_response( Payments::query( [
+					'type'   => 'refunds' === $kind ? 'refund' : 'payment',
+					'review' => $review,
+				], $page, $per_page ) );
+			default:
+				return rest_ensure_response( Records::query( [ 'review' => $review ], $page, $per_page ) );
+		}
+	}
+
+	public static function start_import( WP_REST_Request $request ) {
+		if ( ! Connector::dependencies_met() ) {
+			return new WP_Error( 'freemius_dependencies', __( 'Importing needs StoreEngine Pro with the Subscription and License Management addons turned on.', 'storeengine-freemius-connector' ), [ 'status' => 400 ] );
+		}
+
+		$body   = (array) $request->get_json_params();
+		$result = Importer::start( [
+			'customers' => ! empty( $body['customers'] ),
+			'purchases' => ! empty( $body['purchases'] ),
+			'link'      => ! empty( $body['link'] ),
+			'payments'  => ! empty( $body['payments'] ),
+		] );
+
+		if ( is_wp_error( $result ) ) {
+			return new WP_Error( $result->get_error_code(), $result->get_error_message(), [ 'status' => 400 ] );
+		}
+
+		return rest_ensure_response( $result );
+	}
+
+	public static function cancel_import() {
+		Importer::cancel();
+
+		return rest_ensure_response( Importer::state() );
+	}
+
+	/* ---------------- Affiliates (Freemius CSV export) ---------------- */
+
+	public static function affiliates_upload( WP_REST_Request $request ) {
+		$result = AffiliateImport::upload( $request->get_file_params()['file'] ?? null );
+		if ( is_wp_error( $result ) ) {
+			return new WP_Error( $result->get_error_code(), $result->get_error_message(), [ 'status' => 400 ] );
+		}
+
+		return rest_ensure_response( $result );
+	}
+
+	public static function affiliates_import( WP_REST_Request $request ) {
+		$body   = (array) $request->get_json_params();
+		$result = AffiliateImport::import_chunk( sanitize_text_field( (string) ( $body['token'] ?? '' ) ), absint( $body['chunk'] ?? 0 ) );
+		if ( is_wp_error( $result ) ) {
+			return new WP_Error( $result->get_error_code(), $result->get_error_message(), [ 'status' => 400 ] );
+		}
+
+		return rest_ensure_response( $result );
 	}
 
 	/* ---------------- Map ---------------- */

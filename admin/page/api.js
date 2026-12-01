@@ -13,6 +13,7 @@ export const api = {
 	saveSettings: ( data ) => post( '/settings', data ),
 	test: () => post( '/test' ),
 	status: () => get( '/status' ),
+	tick: () => post( '/tick' ),
 	startFetch: () => post( '/fetch' ),
 	cancelFetch: () => post( '/fetch/cancel' ),
 	map: () => get( '/map' ),
@@ -27,6 +28,17 @@ export const api = {
 	applyOne: ( id ) => post( `/records/${ id }/apply` ),
 	syncOne: ( id ) => post( `/records/${ id }/sync` ),
 	gemcrm: ( body ) => post( '/records/gemcrm', body ),
+	startReview: () => post( '/review' ),
+	reviewItems: ( query ) => get( '/review/items', query ),
+	startImport: ( body ) => post( '/import', body ),
+	cancelImport: () => post( '/import/cancel' ),
+	affiliatesImport: ( token, chunk ) =>
+		post( '/affiliates/import', { token, chunk } ),
+	affiliatesUpload: ( file ) => {
+		const body = new window.FormData();
+		body.append( 'file', file );
+		return apiFetch( { path: BASE + '/affiliates/upload', method: 'POST', body } );
+	},
 };
 
 export const errorMessage = ( e ) =>

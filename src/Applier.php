@@ -74,13 +74,18 @@ final class Applier {
 		], false );
 
 		if ( $ids && function_exists( 'as_enqueue_async_action' ) ) {
-			as_enqueue_async_action( self::HOOK, [], Fetcher::GROUP );
+			Jobs::enqueue( self::HOOK );
 		}
 
 		return self::public_state();
 	}
 
+	/** One chunk; skipped when another request is already running one. */
 	public static function batch(): void {
+		Jobs::with_lock( 'apply', [ __CLASS__, 'run_batch' ] );
+	}
+
+	public static function run_batch(): void {
 		$state = self::state();
 		if ( ! $state['running'] ) {
 			return;
@@ -103,7 +108,7 @@ final class Applier {
 		update_option( self::OPTION, $state, false );
 
 		if ( $state['running'] ) {
-			as_enqueue_async_action( self::HOOK, [], Fetcher::GROUP );
+			Jobs::enqueue( self::HOOK );
 		}
 	}
 
@@ -112,9 +117,12 @@ final class Applier {
 	 * ------------------------------------------------------------------ */
 
 	/**
+	 * @param bool $create False = link only: adopt an existing StoreEngine
+	 *                     subscription/license, never create one.
+	 *
 	 * @return string|WP_Error 'applied' | 'skipped'
 	 */
-	public static function apply( int $record_id ) {
+	public static function apply( int $record_id, bool $create = true ) {
 		$record = Records::get( $record_id );
 		if ( ! $record ) {
 			return new WP_Error( 'freemius_record_missing', __( 'Record not found.', 'storeengine-freemius-connector' ) );
@@ -128,7 +136,7 @@ final class Applier {
 		}
 
 		try {
-			$result = Billing::quietly( static fn() => self::apply_record( $record ) );
+			$result = Billing::quietly( static fn() => self::apply_record( $record, $create ) );
 		} catch ( \Throwable $e ) {
 			$result = new WP_Error( 'freemius_apply_failed', $e->getMessage() );
 		}
@@ -167,7 +175,7 @@ final class Applier {
 	/**
 	 * @return array|WP_Error Record columns to store.
 	 */
-	private static function apply_record( object $record ) {
+	private static function apply_record( object $record, bool $create = true ) {
 		$price = new Price( (int) $record->price_id );
 		if ( ! $price->get_id() ) {
 			return new WP_Error( 'freemius_price_missing', __( 'Mapped StoreEngine price no longer exists.', 'storeengine-freemius-connector' ) );
@@ -184,7 +192,7 @@ final class Applier {
 
 		$subscription = null;
 		if ( $record->fs_subscription_id ) {
-			$subscription = self::adopt_or_create_subscription( $record, $user_id, $product, $price );
+			$subscription = self::adopt_or_create_subscription( $record, $user_id, $product, $price, $create );
 			if ( is_wp_error( $subscription ) ) {
 				return $subscription;
 			}
@@ -195,7 +203,7 @@ final class Applier {
 		// were not linked yet.
 		$license = null;
 		if ( $record->fs_license_id ) {
-			$license = self::adopt_or_create_license( $record, $user_id, $price, $subscription );
+			$license = self::adopt_or_create_license( $record, $user_id, $price, $subscription, $create );
 			if ( is_wp_error( $license ) ) {
 				return $license;
 			}
@@ -218,8 +226,13 @@ final class Applier {
 		];
 	}
 
-	/** @return int|WP_Error */
-	private static function ensure_user( object $record ) {
+	/**
+	 * Find the customer by email, or create one. Takes any row with email,
+	 * first_name, last_name and fs_user_id (a record or a staged user).
+	 *
+	 * @return int|WP_Error
+	 */
+	public static function ensure_user( object $record ) {
 		$user = get_user_by( 'email', $record->email );
 
 		if ( ! $user ) {
@@ -265,6 +278,15 @@ final class Applier {
 			return (int) $record->se_subscription_id;
 		}
 
+		return self::subscription_id_by_fs( (int) $record->fs_subscription_id );
+	}
+
+	/** StoreEngine subscription carrying `_freemius_subscription_id` (old importer or the connector). */
+	public static function subscription_id_by_fs( int $fs_subscription_id ): int {
+		if ( ! $fs_subscription_id ) {
+			return 0;
+		}
+
 		global $wpdb;
 
 		// Same lookup the legacy importer uses; restricted to subscription
@@ -275,13 +297,28 @@ final class Applier {
 			INNER JOIN {$wpdb->prefix}storeengine_orders o ON o.id = om.order_id AND o.type = 'subscription'
 			WHERE om.meta_key = '_freemius_subscription_id' AND om.meta_value = %d
 			ORDER BY om.order_id DESC LIMIT 1",
-			(int) $record->fs_subscription_id
+			$fs_subscription_id
 		) );
 	}
 
+	public static function license_id_by_key( string $key ): int {
+		if ( '' === $key ) {
+			return 0;
+		}
+
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$wpdb->prefix}storeengine_licenses WHERE license_key = %s LIMIT 1", $key ) );
+	}
+
 	/** @return Subscription|WP_Error */
-	private static function adopt_or_create_subscription( object $record, int $user_id, $product, Price $price ) {
+	private static function adopt_or_create_subscription( object $record, int $user_id, $product, Price $price, bool $create = true ) {
 		$existing_id = self::find_subscription_id( $record );
+
+		if ( ! $existing_id && ! $create ) {
+			return new WP_Error( 'freemius_nothing_to_link', __( 'No existing StoreEngine subscription to link.', 'storeengine-freemius-connector' ) );
+		}
 
 		if ( $existing_id ) {
 			$subscription = Billing::find_subscription( $existing_id );
@@ -375,8 +412,8 @@ final class Applier {
 		return $subscription;
 	}
 
-	/** @return License|WP_Error */
-	private static function adopt_or_create_license( object $record, int $user_id, Price $price, ?Subscription $subscription ) {
+	/** @return License|WP_Error|null */
+	private static function adopt_or_create_license( object $record, int $user_id, Price $price, ?Subscription $subscription, bool $create = true ) {
 		$license = null;
 
 		if ( $record->se_license_id ) {
@@ -387,12 +424,14 @@ final class Applier {
 		$key = self::license_key( $record );
 
 		if ( ! $license && $key ) {
-			global $wpdb;
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-			$id = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$wpdb->prefix}storeengine_licenses WHERE license_key = %s LIMIT 1", $key ) );
+			$id = self::license_id_by_key( $key );
 			if ( $id ) {
 				$license = new License( $id );
 			}
+		}
+
+		if ( ! $license && ! $create ) {
+			return null;
 		}
 
 		if ( ! $license ) {
@@ -427,6 +466,10 @@ final class Applier {
 
 	/** Freemius license secret: from the staged license, else from the API. */
 	private static function license_key( object $record ): string {
+		if ( ! empty( $record->license_key ) ) {
+			return (string) $record->license_key;
+		}
+
 		$raw = $record->raw ? json_decode( $record->raw ) : null;
 		if ( $raw && ! empty( $raw->secret_key ) && (int) ( $raw->id ?? 0 ) === (int) $record->fs_license_id ) {
 			return (string) $raw->secret_key;

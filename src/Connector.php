@@ -48,10 +48,13 @@ final class Connector {
 		Api\AdminController::init();
 		Api\WebhookController::init();
 		Assets::init();
-		// Fetching + mapping only need StoreEngine core.
+		// Fetching, mapping and reviewing only need StoreEngine core.
 		Fetcher::init();
+		Reviewer::init();
+		// Verify what is new as soon as fresh Freemius data has landed.
+		add_action( 'storeengine_freemius_connector/fetch_finished', [ Reviewer::class, 'start' ] );
 
-		add_filter( 'storeengine/admin_menu_list', [ __CLASS__, 'register_menu_items' ] );
+		add_action( 'admin_menu', [ __CLASS__, 'register_menu' ] );
 		add_action( 'admin_notices', [ __CLASS__, 'dependency_notice' ] );
 
 		// Subscriptions and licenses only exist with the Subscription addon and
@@ -59,6 +62,7 @@ final class Connector {
 		if ( self::dependencies_met() ) {
 			Billing::init();
 			Applier::init();
+			Importer::init();
 			Reconciler::init();
 
 			add_action( 'init', [ Reconciler::class, 'schedule_daily' ], 20 );
@@ -95,20 +99,42 @@ final class Connector {
 		);
 	}
 
-	public static function register_menu_items( array $menu ): array {
-		$menu[ self::PAGE_SLUG ] = [
-			'title'      => __( 'Freemius Connector', 'storeengine-freemius-connector' ),
-			'capability' => 'manage_storeengine_settings',
-			'priority'   => 90,
-		];
+	/**
+	 * Own top-level menu, outside the StoreEngine menu.
+	 */
+	public static function register_menu(): void {
+		add_menu_page(
+			__( 'Freemius Connector', 'storeengine-freemius-connector' ),
+			__( 'Freemius Connector', 'storeengine-freemius-connector' ),
+			'manage_storeengine_settings',
+			self::PAGE_SLUG,
+			[ __CLASS__, 'render_page' ],
+			self::menu_icon(),
+			58
+		);
+	}
 
-		return $menu;
+	public static function render_page(): void {
+		echo '<div class="wrap sefc-wrap"><div id="sefc-root"><p>' . esc_html__( 'Loading…', 'storeengine-freemius-connector' ) . '</p></div></div>';
+	}
+
+	public static function page_url( array $args = [] ): string {
+		return add_query_arg( $args, admin_url( 'admin.php?page=' . self::PAGE_SLUG ) );
+	}
+
+	/** Plug-and-socket glyph as a data URI so it follows the admin colour scheme. */
+	private static function menu_icon(): string {
+		$svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="black"><path d="M7 1a1 1 0 0 1 1 1v3h4V2a1 1 0 1 1 2 0v3h1a1 1 0 0 1 1 1v3a6 6 0 0 1-5 5.91V18a1 1 0 1 1-2 0v-3.09A6 6 0 0 1 4 9V6a1 1 0 0 1 1-1h1V2a1 1 0 0 1 1-1z"/></svg>';
+
+		return 'data:image/svg+xml;base64,' . base64_encode( $svg ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode
 	}
 
 	public static function deactivate(): void {
 		if ( function_exists( 'as_unschedule_all_actions' ) ) {
 			Reconciler::unschedule_daily();
 			Fetcher::cancel();
+			Reviewer::cancel();
+			Importer::cancel();
 		}
 	}
 }

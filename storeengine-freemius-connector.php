@@ -2,8 +2,8 @@
 /**
  * Plugin Name:     StoreEngine Freemius Connector
  * Plugin URI:      https://storeengine.pro
- * Description:     Move a Freemius customer base to StoreEngine. Fetches plans, customers, subscriptions and licenses, maps Freemius plans to StoreEngine prices, and keeps Freemius-billed subscriptions and licenses in sync through webhooks and a daily sync.
- * Version:         1.0.0
+ * Description:     Move a Freemius store to StoreEngine. Connects with your Freemius store keys, fetches customers, subscriptions, licenses and payments, shows what is new before importing it chunk by chunk, and keeps Freemius-billed subscriptions in sync.
+ * Version:         1.1.0
  * Author:          Kodezen
  * Author URI:      https://kodezen.com
  * License:         GPL-3.0+
@@ -22,7 +22,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SE_FREEMIUS_CONNECTOR_VERSION', '1.0.0' );
+define( 'SE_FREEMIUS_CONNECTOR_VERSION', '1.1.0' );
 define( 'SE_FREEMIUS_CONNECTOR_FILE', __FILE__ );
 define( 'SE_FREEMIUS_CONNECTOR_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SE_FREEMIUS_CONNECTOR_URL', plugin_dir_url( __FILE__ ) );

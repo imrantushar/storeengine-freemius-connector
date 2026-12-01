@@ -145,6 +145,10 @@ final class Mapper {
 			++$saved;
 		}
 
+		if ( $saved ) {
+			Payments::apply_mapping_all();
+		}
+
 		return $saved;
 	}
 
